@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bookmark, Download, GitBranch, Network, RefreshCw, Route, Table2 } from 'lucide-react';
 import type { GraphEdge, GraphNode, KnowledgeGraphData } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
-import { api } from '../services/api';
+import { api, subscribeGraphEvents } from '../services/api';
 
 interface KnowledgeGraphPageProps {
   engagementId: string | null;
@@ -56,25 +56,13 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
     void loadGraph();
   }, [loadGraph]);
 
-  // Live SSE updates with reconnect recovery
+  // Authenticated SSE live updates with since_seq reconnect recovery
   useEffect(() => {
-    if (!engagementId || typeof EventSource === 'undefined') return;
-    const es = new EventSource(`/api/v1/engagements/${engagementId}/events/stream`);
-    es.onmessage = () => {
-      setLiveEventsCount((c) => c + 1);
-      void loadGraph();
-    };
-    es.addEventListener('import_committed', () => {
+    if (!engagementId) return;
+    return subscribeGraphEvents(engagementId, () => {
       setLiveEventsCount((c) => c + 1);
       void loadGraph();
     });
-    es.addEventListener('edge_upserted', () => {
-      setLiveEventsCount((c) => c + 1);
-      void loadGraph();
-    });
-    return () => {
-      es.close();
-    };
   }, [engagementId, loadGraph]);
 
   // Deterministic radial/layered layout by entity_type

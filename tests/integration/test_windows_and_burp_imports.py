@@ -3,10 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from backend.api.app import create_app
 from backend.api.config import AppSettings
+from tests.conftest import make_authed_client
 
 WINDOWS_SYSINFO_NETSTAT = b"""
 Host Name:                 CORP-WIN11-WS01
@@ -51,7 +50,7 @@ BURP_ISSUES_XML = b"""<?xml version="1.0"?>
 
 def test_windows_recon_text_and_sharphound_import(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
     eng_id = client.post("/api/v1/engagements", json={"name": "Windows AD"}).json()["id"]
 
     # 1. Windows CLI text (systeminfo + ipconfig + netstat)
@@ -92,7 +91,7 @@ def test_windows_recon_text_and_sharphound_import(tmp_path: Path) -> None:
 
 def test_burp_xml_import_redacts_and_marks_unverified(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
     eng_id = client.post("/api/v1/engagements", json={"name": "Web App"}).json()["id"]
 
     prev = client.post(
@@ -117,11 +116,11 @@ def test_burp_xml_import_redacts_and_marks_unverified(tmp_path: Path) -> None:
 
 def test_delete_revoked_collector_device(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
 
     pair = client.post(
         "/api/v1/collector/pair",
-        json={"device_name": "win-host", "platform": "windows-11"},
+        json={"device_name": "win-host", "platform": "windows-11", "allowed_engagement_ids": ["*"]},
     ).json()
     dev_id = pair["device_id"]
 

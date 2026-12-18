@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
@@ -40,6 +40,8 @@ from shared.schemas import (
 )
 
 MAX_COLLECTOR_EVENT_BYTES = 1024 * 1024  # 1 MiB
+REPLAY_MAX_PAST = timedelta(hours=24)
+REPLAY_MAX_FUTURE = timedelta(minutes=5)
 
 router = APIRouter(prefix="/api/v1", tags=["intelligence-and-system"])
 
@@ -81,8 +83,15 @@ async def ai_preview_endpoint(
         if not eng:
             raise HTTPException(status_code=404, detail="Engagement not found.")
         ctx = retrieve_engagement_context(conn, payload.engagement_id, payload.question)
-        sensitivity = classify_sensitivity(payload.question, ctx)
+        bounded_context_text = redact_text(ctx.render_bounded_prompt_context(max_chars=8000)).text
+        has_sensitive = any(r.entity_type in ("finding", "evidence", "asset") for r in ctx.records)
+        sensitivity = classify_sensitivity(
+            payload.question,
+            bounded_context_text,
+            has_sensitive_entities=has_sensitive,
+        )
         settings_dict = container.get_runtime_settings(conn)
+        cloud_endpoint = str(settings_dict.get("cloud_endpoint_url", "") or "").strip()
         ollama_ok, models = await check_ollama_health(settings_dict["ollama_url"])
         decision = decide_provider_route(
             sensitivity=sensitivity,
@@ -90,7 +99,8 @@ async def ai_preview_endpoint(
             engagement_cloud_opt_in=eng.ai_cloud_opt_in,
             request_allow_cloud=payload.allow_cloud,
             ollama_available=ollama_ok,
-            cloud_configured=bool(settings_dict.get("cloud_endpoint_url") and settings_dict.get("cloud_api_key")),
+            cloud_configured=bool(cloud_endpoint and settings_dict.get("cloud_api_key")),
+            cloud_endpoint_https=cloud_endpoint.lower().startswith("https://"),
         )
         return {
             "sensitivity": decision.sensitivity.value,
@@ -101,7 +111,7 @@ async def ai_preview_endpoint(
             "ollama_models": models,
             "records_included": len(ctx.records),
             "records_excluded_by_user": ctx.excluded_count,
-            "sanitized_preview": redact_text(ctx.render_bounded_prompt_context(2000)).text,
+            "sanitized_preview": bounded_context_text,
         }
 
 
@@ -169,10 +179,16 @@ def pair_collector_endpoint(
     token = generate_token("pmc")
     now = datetime.now(timezone.utc)
     with container.db.transaction() as conn:
+        for eng_id in payload.allowed_engagement_ids:
+            if eng_id != "*" and not eng_svc.get_engagement(conn, eng_id):
+                raise HTTPException(status_code=404, detail=f"Engagement '{eng_id}' not found.")
         conn.execute(
             """
-            INSERT INTO paired_devices (id, device_name, platform, collector_version, token_hash, revoked, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?)
+            INSERT INTO paired_devices (
+                id, device_name, platform, collector_version, token_hash,
+                allowed_engagement_ids_json, revoked, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?)
             """,
             (
                 device_id,
@@ -180,6 +196,7 @@ def pair_collector_endpoint(
                 payload.platform,
                 payload.collector_version,
                 hash_token(token),
+                json.dumps(payload.allowed_engagement_ids),
                 now.isoformat(),
             ),
         )
@@ -189,12 +206,17 @@ def pair_collector_endpoint(
             action="collector.pair",
             object_type="collector_device",
             object_id=device_id,
-            metadata={"device_name": payload.device_name, "platform": payload.platform},
+            metadata={
+                "device_name": payload.device_name,
+                "platform": payload.platform,
+                "allowed_engagement_ids": payload.allowed_engagement_ids,
+            },
         )
     return CollectorPairResponse(
         device_id=device_id,
         device_name=payload.device_name,
         device_token=token,
+        allowed_engagement_ids=payload.allowed_engagement_ids,
         created_at=now,
     )
 
@@ -209,6 +231,7 @@ def list_devices_endpoint(container: AppContainer = Depends(get_container)) -> l
                 device_name=r["device_name"],
                 platform=r["platform"],
                 collector_version=r["collector_version"],
+                allowed_engagement_ids=json.loads(r["allowed_engagement_ids_json"] or "[]"),
                 revoked=bool(r["revoked"]),
                 last_seen_at=datetime.fromisoformat(r["last_seen_at"]) if r["last_seen_at"] else None,
                 created_at=datetime.fromisoformat(r["created_at"]),
@@ -278,6 +301,7 @@ def rotate_device_token_endpoint(
             device_id=device_id,
             device_name=row["device_name"],
             device_token=token,
+            allowed_engagement_ids=json.loads(row["allowed_engagement_ids_json"] or "[]"),
             created_at=now,
         )
 
@@ -289,12 +313,14 @@ async def ingest_collector_event_endpoint(
     authorization: str = Header(...),
     container: AppContainer = Depends(get_container),
 ) -> CollectorIngestAck:
+    # Unauthenticated bucket keyed by peer IP first so unauthenticated random X-Device-Id headers cannot allocate buckets
+    client_ip = request.client.host if request.client else "unknown"
+    if not container.unauth_limiter.allow(client_ip):
+        raise HTTPException(status_code=429, detail="Too many requests.")
+
     raw_body = await request.body()
     if len(raw_body) > MAX_COLLECTOR_EVENT_BYTES:
         raise HTTPException(status_code=413, detail="Collector event exceeds size limit.")
-
-    if not container.collector_limiter.allow(x_device_id):
-        raise HTTPException(status_code=429, detail="Collector rate limit exceeded.")
 
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer device token.")
@@ -305,8 +331,17 @@ async def ingest_collector_event_endpoint(
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Invalid event envelope: {exc}") from exc
 
+    if envelope.device_id and envelope.device_id != x_device_id:
+        raise HTTPException(status_code=403, detail="Envelope device_id does not match authenticated header.")
+
+    now = datetime.now(timezone.utc)
+    occurred = envelope.occurred_at if envelope.occurred_at.tzinfo else envelope.occurred_at.replace(tzinfo=timezone.utc)
+    if occurred > now + REPLAY_MAX_FUTURE or occurred < now - REPLAY_MAX_PAST:
+        raise HTTPException(status_code=400, detail="Event timestamp outside replay protection window.")
+
     with container.db.transaction() as conn:
-        if not verify_device_token(conn, x_device_id, token):
+        is_valid, allowed_engagements = verify_device_token(conn, x_device_id, token)
+        if not is_valid:
             record_audit_event(
                 conn,
                 actor=f"collector:{x_device_id}",
@@ -318,6 +353,24 @@ async def ingest_collector_event_endpoint(
                 metadata={"reason": "invalid_or_revoked_device_token"},
             )
             raise HTTPException(status_code=401, detail="Invalid or revoked collector credential.")
+
+        # Apply authenticated per-device rate limit ONLY after device verification
+        if not container.collector_limiter.allow(x_device_id):
+            raise HTTPException(status_code=429, detail="Collector rate limit exceeded.")
+
+        # Enforce engagement binding isolation
+        if "*" not in allowed_engagements and envelope.engagement_id not in allowed_engagements:
+            record_audit_event(
+                conn,
+                actor=f"collector:{x_device_id}",
+                action="collector.ingest",
+                object_type="event",
+                object_id=envelope.event_id,
+                engagement_id=envelope.engagement_id,
+                outcome="denied",
+                metadata={"reason": "engagement_not_authorized_for_device"},
+            )
+            raise HTTPException(status_code=403, detail="Paired collector is not authorized for this engagement.")
 
         if not eng_svc.get_engagement(conn, envelope.engagement_id):
             raise HTTPException(status_code=404, detail="Target engagement not found.")
@@ -431,7 +484,10 @@ def update_settings_endpoint(
 ) -> dict[str, Any]:
     updates = payload.model_dump(exclude_unset=True)
     with container.db.transaction() as conn:
-        cfg = container.update_runtime_settings(conn, updates)
+        try:
+            cfg = container.update_runtime_settings(conn, updates)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         record_audit_event(
             conn,
             actor="user",

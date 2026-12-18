@@ -12,6 +12,7 @@ class CollectorConfig:
     device_id: str
     device_token: str
     default_engagement_id: str | None = None
+    tls_pin_sha256: str | None = None
 
     @classmethod
     def default_dir(cls) -> Path:
@@ -32,6 +33,7 @@ class CollectorConfig:
             device_id=data["device_id"],
             device_token=data["device_token"],
             default_engagement_id=data.get("default_engagement_id"),
+            tls_pin_sha256=data.get("tls_pin_sha256"),
         )
 
     def save(self, config_dir: Path | None = None) -> Path:
@@ -45,6 +47,7 @@ class CollectorConfig:
                     "device_id": self.device_id,
                     "device_token": self.device_token,
                     "default_engagement_id": self.default_engagement_id,
+                    "tls_pin_sha256": self.tls_pin_sha256,
                 },
                 indent=2,
             ),

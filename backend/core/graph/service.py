@@ -11,6 +11,17 @@ from backend.security.audit.service import record_audit_event
 from backend.security.redaction.service import redact_text
 
 
+def _redact_obj(obj: Any) -> Any:
+    """Recursively redact sensitive patterns from graph metadata and rationales."""
+    if isinstance(obj, str):
+        return redact_text(obj).text
+    if isinstance(obj, list):
+        return [_redact_obj(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _redact_obj(v) for k, v in obj.items()}
+    return obj
+
+
 def emit_graph_event(
     conn: sqlite3.Connection,
     *,
@@ -26,7 +37,7 @@ def emit_graph_event(
         INSERT INTO graph_events (engagement_id, event_type, entity_type, entity_id, payload_json, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (engagement_id, event_type, entity_type, entity_id, json.dumps(payload or {}), now),
+        (engagement_id, event_type, entity_type, entity_id, json.dumps(_redact_obj(payload or {})), now),
     )
     return int(cur.lastrowid or 0)
 
@@ -108,7 +119,8 @@ def build_engagement_graph(
 ) -> dict[str, Any]:
     """
     Build a derived, provenance-aware Knowledge Graph projection from canonical SQLite tables
-    plus explicit/suggested `graph_edges`. Never mutates canonical records and never leaks secrets.
+    plus explicit/suggested `graph_edges`. When `as_of` is supplied, reconstructs asset metadata
+    from immutable `asset_observations` up to `as_of`. Redacts all labels and metadata.
     """
     nodes: dict[str, dict[str, Any]] = {}
     edges: dict[str, dict[str, Any]] = {}
@@ -139,7 +151,7 @@ def build_engagement_graph(
             "status": status,
             "severity": severity,
             "created_at": created_at,
-            "meta": meta or {},
+            "meta": _redact_obj(meta or {}),
         }
 
     def _add_edge(
@@ -175,7 +187,7 @@ def build_engagement_graph(
             "provenance": provenance,
             "source_activity_id": source_activity_id,
             "source_evidence_id": source_evidence_id,
-            "rationale": rationale,
+            "rationale": redact_text(rationale).text if rationale else None,
             "first_seen_at": first_seen_at,
         }
 
@@ -212,6 +224,21 @@ def build_engagement_graph(
             meta={"tool": r["source_tool"], "target": r["target"], "activity_type": r["activity_type"]},
         )
 
+    # Preload immutable observation snapshots when reconstructing historical state (as_of)
+    obs_by_asset: dict[str, sqlite3.Row] = {}
+    if as_of:
+        obs_rows = conn.execute(
+            """
+            SELECT asset_id, observed_value, observed_metadata_json, observed_at, source_activity_id, confidence
+            FROM asset_observations
+            WHERE engagement_id = ? AND observed_at <= ?
+            ORDER BY observed_at ASC
+            """,
+            (engagement_id, as_of),
+        ).fetchall()
+        for orow in obs_rows:
+            obs_by_asset[orow["asset_id"]] = orow
+
     # 3. Assets & Asset Relationships
     asset_node_types_by_id: dict[str, str] = {}
     asset_rows = conn.execute(
@@ -223,10 +250,22 @@ def build_engagement_graph(
             continue
         gtype = _map_asset_node_type(r["asset_type"])
         asset_node_types_by_id[r["id"]] = gtype
-        meta = json.loads(r["metadata_json"] or "{}")
+
+        if as_of and r["id"] in obs_by_asset:
+            snap = obs_by_asset[r["id"]]
+            meta = json.loads(snap["observed_metadata_json"] or "{}")
+            last_seen = snap["observed_at"]
+            conf = float(snap["confidence"])
+            src_act = snap["source_activity_id"]
+        else:
+            meta = json.loads(r["metadata_json"] or "{}")
+            last_seen = r["last_seen_at"]
+            conf = float(r["confidence"])
+            src_act = r["source_activity_id"]
+
         meta["raw_asset_type"] = r["asset_type"]
         meta["first_seen_at"] = r["first_seen_at"]
-        meta["last_seen_at"] = r["last_seen_at"]
+        meta["last_seen_at"] = last_seen
         _add_node(
             gtype,
             r["id"],
@@ -235,18 +274,18 @@ def build_engagement_graph(
             created_at=r["first_seen_at"],
             meta=meta,
         )
-        if r["source_activity_id"]:
+        if src_act:
             _add_edge(
                 f"disc-{r['id']}",
                 gtype,
                 r["id"],
                 "activity",
-                r["source_activity_id"],
+                src_act,
                 "DISCOVERED_BY",
                 validation_status="confirmed",
-                confidence=float(r["confidence"]),
+                confidence=conf,
                 provenance="canonical_observation",
-                source_activity_id=r["source_activity_id"],
+                source_activity_id=src_act,
                 first_seen_at=r["first_seen_at"],
             )
 
@@ -557,7 +596,6 @@ def build_engagement_graph(
     if search and search.strip():
         q = search.strip().lower()
         matched = {k for k in selected_keys if q in nodes[k]["label"].lower() or q in nodes[k]["entity_type"].lower()}
-        # Include 1-hop neighbors of matched nodes for context
         expanded = set(matched)
         for e in all_edges:
             if e["source"] in matched and e["target"] in selected_keys:
@@ -585,6 +623,22 @@ def build_engagement_graph(
     }
 
 
+# Directional rules for attack-path traversal only.
+# Provenance/evidence edges (DISCOVERED_BY, SUPPORTED_BY, CONFIRMED_BY, CONTRADICTED_BY, RETESTED_BY)
+# are intentionally excluded so evidence links never fabricate an attack chain.
+_FORWARD_ATTACK_RELATIONS = {
+    "HAS_SUBDOMAIN",
+    "RESOLVES_TO",
+    "HOSTS_SERVICE",
+    "EXPOSES_ENDPOINT",
+    "USES_TECHNOLOGY",
+    "POTENTIALLY_LEADS_TO",
+    "RELATED_TO",
+}
+_REVERSE_TO_FINDING_RELATIONS = {"AFFECTS"}
+_EXCLUDED_PATH_NODE_TYPES = {"evidence", "activity", "engagement"}
+
+
 def find_attack_paths(
     conn: sqlite3.Connection,
     engagement_id: str,
@@ -594,18 +648,42 @@ def find_attack_paths(
     include_hypothetical: bool = True,
     max_depth: int = 6,
 ) -> list[dict[str, Any]]:
-    """Find paths between two graph nodes, distinguishing confirmed vs hypothetical chains."""
+    """
+    Find directed attack-path chains between infrastructure/identity/finding/hypothesis nodes.
+    Excludes provenance/evidence edges and marks hypothetical vs confirmed links explicitly.
+    """
     graph = build_engagement_graph(conn, engagement_id, limit=500)
     nodes_by_id = {n["id"]: n for n in graph["nodes"]}
     if source_key not in nodes_by_id or target_key not in nodes_by_id:
         return []
+    if (
+        nodes_by_id[source_key]["entity_type"] in _EXCLUDED_PATH_NODE_TYPES
+        or nodes_by_id[target_key]["entity_type"] in _EXCLUDED_PATH_NODE_TYPES
+    ):
+        return []
 
     adj: dict[str, list[dict[str, Any]]] = {}
     for e in graph["edges"]:
+        src_node = nodes_by_id.get(e["source"])
+        dst_node = nodes_by_id.get(e["target"])
+        if not src_node or not dst_node:
+            continue
+        if (
+            src_node["entity_type"] in _EXCLUDED_PATH_NODE_TYPES
+            or dst_node["entity_type"] in _EXCLUDED_PATH_NODE_TYPES
+        ):
+            continue
         if not include_hypothetical and e["validation_status"] in ("proposed", "inferred"):
             continue
-        adj.setdefault(e["source"], []).append({**e, "next_node": e["target"]})
-        adj.setdefault(e["target"], []).append({**e, "next_node": e["source"]})
+        if e["validation_status"] in ("rejected", "contradicted"):
+            continue
+
+        rel = e["relationship_type"]
+        if rel in _FORWARD_ATTACK_RELATIONS:
+            adj.setdefault(e["source"], []).append({**e, "next_node": e["target"], "direction": "forward"})
+        elif rel in _REVERSE_TO_FINDING_RELATIONS:
+            # AFFECTS is stored as finding -> asset; attack progression reaches the finding via the affected asset
+            adj.setdefault(e["target"], []).append({**e, "next_node": e["source"], "direction": "affects_target"})
 
     paths: list[dict[str, Any]] = []
     queue: deque[tuple[str, list[str], list[dict[str, Any]]]] = deque([(source_key, [source_key], [])])
@@ -618,6 +696,7 @@ def find_attack_paths(
                 {
                     "path_type": "hypothetical" if has_hyp else "confirmed",
                     "hops": len(edge_path),
+                    "disclaimer": "Graph connectivity reflects structural/hypothetical relationships and does not prove exploitability.",
                     "nodes": [nodes_by_id[k] for k in node_path],
                     "edges": edge_path,
                     "explanation": " -> ".join(
@@ -653,6 +732,7 @@ def add_manual_edge(
 ) -> dict[str, Any]:
     edge_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
+    safe_rationale = redact_text(rationale).text if rationale else None
     conn.execute(
         """
         INSERT INTO graph_edges (
@@ -677,7 +757,7 @@ def add_manual_edge(
             relationship_type.upper(),
             confidence,
             validation_status,
-            rationale,
+            safe_rationale,
             now,
             now,
             now,

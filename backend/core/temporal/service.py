@@ -15,9 +15,9 @@ def diff_imports(
     current_import_id: str | None = None,
 ) -> dict[str, Any]:
     """
-    Compare two scan/recon imports (or latest vs previous) to detect newly discovered assets,
-    not-observed-this-time items (never auto-marked 'confirmed removed'), version changes,
-    and findings/evidence dependent on changed assets.
+    Compare two scan/recon imports (or latest vs previous) using immutable `asset_observations`
+    snapshots to detect newly discovered assets, changed service properties/versions,
+    not-observed-this-time items (never auto-marked 'confirmed removed'), and affected findings.
     """
     imports = conn.execute(
         """
@@ -47,7 +47,8 @@ def diff_imports(
     def _obs_map(imp_id: str) -> dict[tuple[str, str], dict[str, Any]]:
         rows = conn.execute(
             """
-            SELECT a.id AS asset_id, a.asset_type, a.canonical_value, a.metadata_json, ao.observed_value
+            SELECT a.id AS asset_id, a.asset_type, a.canonical_value,
+                   ao.observed_metadata_json, a.metadata_json AS fallback_meta, ao.observed_value
             FROM asset_observations ao
             JOIN assets a ON a.id = ao.asset_id
             WHERE ao.engagement_id = ? AND ao.import_id = ? AND a.is_deleted = 0
@@ -57,12 +58,15 @@ def diff_imports(
         out: dict[tuple[str, str], dict[str, Any]] = {}
         for r in rows:
             key = (r["asset_type"], r["canonical_value"])
+            snap_meta = json.loads(r["observed_metadata_json"] or "{}")
+            if not snap_meta:
+                snap_meta = json.loads(r["fallback_meta"] or "{}")
             out[key] = {
                 "asset_id": r["asset_id"],
                 "asset_type": r["asset_type"],
                 "canonical_value": r["canonical_value"],
                 "observed_value": r["observed_value"],
-                "metadata": json.loads(r["metadata_json"] or "{}"),
+                "metadata": snap_meta,
             }
         return out
 
@@ -75,9 +79,36 @@ def diff_imports(
         for k, v in base_obs.items()
         if k not in cur_obs
     ]
-    persisting = [v for k, v in cur_obs.items() if k in base_obs]
 
-    changed_asset_ids = [item["asset_id"] for item in [*newly_discovered, *not_observed_this_time]]
+    persisting: list[dict[str, Any]] = []
+    changed_services: list[dict[str, Any]] = []
+    compare_keys = ("service", "product", "version", "state", "extrainfo", "title", "status_code", "os", "host_status")
+
+    for k, cur_item in cur_obs.items():
+        if k not in base_obs:
+            continue
+        persisting.append(cur_item)
+        base_meta_map = base_obs[k]["metadata"]
+        cur_meta_map = cur_item["metadata"]
+        diffs: dict[str, dict[str, Any]] = {}
+        for field in compare_keys:
+            b_val = base_meta_map.get(field)
+            c_val = cur_meta_map.get(field)
+            if (b_val or "") != (c_val or ""):
+                diffs[field] = {"before": b_val, "after": c_val}
+        if diffs:
+            changed_services.append(
+                {
+                    "asset_id": cur_item["asset_id"],
+                    "asset_type": cur_item["asset_type"],
+                    "canonical_value": cur_item["canonical_value"],
+                    "changes": diffs,
+                }
+            )
+
+    changed_asset_ids = [
+        item["asset_id"] for item in [*newly_discovered, *not_observed_this_time, *changed_services]
+    ]
     dependent_findings: list[dict[str, Any]] = []
     if changed_asset_ids:
         placeholders = ",".join("?" for _ in changed_asset_ids)
@@ -99,11 +130,13 @@ def diff_imports(
         "summary": {
             "newly_discovered_count": len(newly_discovered),
             "not_observed_this_time_count": len(not_observed_this_time),
+            "changed_services_count": len(changed_services),
             "persisting_count": len(persisting),
             "dependent_findings_count": len(dependent_findings),
         },
         "newly_discovered": newly_discovered,
         "not_observed_this_time": not_observed_this_time,
+        "changed_services": changed_services,
         "persisting": persisting,
         "dependent_findings": dependent_findings,
     }
@@ -115,7 +148,7 @@ def get_engagement_replay(
     *,
     as_of: str | None = None,
 ) -> dict[str, Any]:
-    """Reconstruct chronological replay frames and graph state at a selected timestamp."""
+    """Reconstruct chronological replay frames and historical graph state at a selected timestamp."""
     frames: list[dict[str, Any]] = []
 
     for r in conn.execute(

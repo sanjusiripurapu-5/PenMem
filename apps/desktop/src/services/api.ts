@@ -26,11 +26,53 @@ import type {
 
 const BASE = '/api/v1';
 
+let cachedToken: string | null = null;
+
+export async function resolveLocalApiToken(): Promise<string> {
+  if (cachedToken) return cachedToken;
+  const envToken = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_PM_LOCAL_TOKEN;
+  if (envToken) {
+    cachedToken = envToken;
+    return envToken;
+  }
+  const stored = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('pm_local_api_token') : null;
+  if (stored) {
+    cachedToken = stored;
+    return stored;
+  }
+  const tauri = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<string> } }).__TAURI_INTERNALS__;
+  if (tauri?.invoke) {
+    try {
+      const tok = await tauri.invoke('get_local_api_token');
+      if (tok) {
+        cachedToken = tok;
+        return tok;
+      }
+    } catch {
+      // ignore if outside tauri
+    }
+  }
+  return '';
+}
+
+export function setSessionLocalApiToken(token: string): void {
+  cachedToken = token.trim();
+  if (typeof sessionStorage !== 'undefined') {
+    if (cachedToken) {
+      sessionStorage.setItem('pm_local_api_token', cachedToken);
+    } else {
+      sessionStorage.removeItem('pm_local_api_token');
+    }
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = await resolveLocalApiToken();
   const resp = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(token ? { 'X-PM-Local-Token': token } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -46,13 +88,93 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore non-json error body
     }
-    if (!parsedDetail && (resp.status === 500 || resp.status === 502 || resp.status === 504)) {
+    if (resp.status === 401) {
+      message = 'Unauthorized (HTTP 401): Enter the session API token printed by the backend, or launch via .\\scripts\\dev.ps1.';
+    } else if (!parsedDetail && (resp.status === 500 || resp.status === 502 || resp.status === 504)) {
       message =
         'Backend API is not reachable on http://127.0.0.1:8742. Start it from c:\\PenMem with .\\scripts\\start-backend.ps1 (or run .\\scripts\\dev.ps1) and retry.';
     }
     throw new Error(message);
   }
   return resp.json() as Promise<T>;
+}
+
+export async function downloadAuthenticated(path: string, fallbackFilename: string): Promise<void> {
+  const token = await resolveLocalApiToken();
+  const resp = await fetch(`${BASE}${path}`, {
+    headers: token ? { 'X-PM-Local-Token': token } : {},
+  });
+  if (!resp.ok) {
+    throw new Error(`Download failed (HTTP ${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const cd = resp.headers.get('Content-Disposition') ?? '';
+  const match = cd.match(/filename="([^"]+)"/);
+  const filename = match?.[1] ?? fallbackFilename;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function subscribeGraphEvents(
+  engId: string,
+  onEvent: (ev: { seq: number; event_type: string }) => void,
+): () => void {
+  const controller = new AbortController();
+  let lastSeq = 0;
+
+  const connect = async () => {
+    while (!controller.signal.aborted) {
+      try {
+        const token = await resolveLocalApiToken();
+        const resp = await fetch(`${BASE}/engagements/${engId}/events/stream?since_seq=${lastSeq}`, {
+          headers: {
+            ...(token ? { 'X-PM-Local-Token': token } : {}),
+            ...(lastSeq > 0 ? { 'Last-Event-ID': String(lastSeq) } : {}),
+          },
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          await new Promise((r) => setTimeout(r, 3000));
+          continue;
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            const dataLine = frame
+              .split('\n')
+              .find((l) => l.startsWith('data:'));
+            if (!dataLine) continue;
+            try {
+              const parsed = JSON.parse(dataLine.slice(5).trim()) as { seq: number; event_type: string };
+              if (typeof parsed.seq === 'number') {
+                lastSeq = Math.max(lastSeq, parsed.seq);
+              }
+              onEvent(parsed);
+            } catch {
+              // ignore heartbeat/malformed frame
+            }
+          }
+        }
+      } catch {
+        if (controller.signal.aborted) break;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+  };
+
+  void connect();
+  return () => controller.abort();
 }
 
 export const api = {
@@ -233,8 +355,8 @@ export const api = {
 
   // Collector & Settings & Audit
   listDevices: () => request<CollectorDevice[]>('/collector/devices'),
-  pairDevice: (body: { device_name: string; platform: string }) =>
-    request<{ device_id: string; device_name: string; device_token: string; created_at: string }>('/collector/pair', {
+  pairDevice: (body: { device_name: string; platform: string; allowed_engagement_ids: string[] }) =>
+    request<{ device_id: string; device_name: string; device_token: string; allowed_engagement_ids: string[]; created_at: string }>('/collector/pair', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

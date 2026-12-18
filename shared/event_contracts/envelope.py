@@ -36,12 +36,14 @@ class CollectorPairRequest(BaseModel):
     device_name: str = Field(min_length=1, max_length=120)
     platform: str = Field(default="kali-linux", max_length=80)
     collector_version: str = Field(default="0.1.0", max_length=50)
+    allowed_engagement_ids: list[str] = Field(min_length=1, max_length=50)
 
 
 class CollectorPairResponse(BaseModel):
     device_id: str
     device_name: str
     device_token: str
+    allowed_engagement_ids: list[str]
     created_at: datetime
 
 
@@ -50,6 +52,7 @@ class CollectorDevice(BaseModel):
     device_name: str
     platform: str
     collector_version: str
+    allowed_engagement_ids: list[str] = Field(default_factory=list)
     revoked: bool
     last_seen_at: datetime | None = None
     created_at: datetime

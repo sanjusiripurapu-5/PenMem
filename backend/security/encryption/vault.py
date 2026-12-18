@@ -10,7 +10,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
 class VaultKeyManager:
-    """Provides the AES-256 vault master key protected by Windows DPAPI or OS file permissions."""
+    """
+    Provides the AES-256 vault master key protected by Windows DPAPI, an OS keyring,
+    or an explicit environment variable. Never silently falls back to unencrypted key storage.
+    """
 
     def __init__(self, key_file: Path, env_key_var: str = "PENTEST_MEMORY_VAULT_KEY") -> None:
         self.key_file = key_file
@@ -52,14 +55,41 @@ class VaultKeyManager:
         if os.name == "nt":
             try:
                 return b"DPAPI1:" + _win_dpapi_protect(data)
-            except Exception:
-                pass
-        return b"RAWB64:" + base64.urlsafe_b64encode(data)
+            except Exception as exc:
+                raise RuntimeError(
+                    "Windows DPAPI key protection failed; refusing to store an unprotected vault key."
+                ) from exc
+
+        # Non-Windows: try OS keyring if installed, otherwise require explicit env key or opt-in
+        try:
+            import keyring  # type: ignore[import-not-found]
+
+            b64_key = base64.urlsafe_b64encode(data).decode("ascii")
+            keyring.set_password("pentest-memory", "vault-master-key", b64_key)
+            return b"KEYRING1:pentest-memory:vault-master-key"
+        except Exception as exc:
+            if os.environ.get("PENTEST_MEMORY_ALLOW_FILE_KEY") == "1":
+                return b"RAWB64:" + base64.urlsafe_b64encode(data)
+            raise RuntimeError(
+                "No OS credential store available on non-Windows platform. "
+                "Provide PENTEST_MEMORY_VAULT_KEY or set PENTEST_MEMORY_ALLOW_FILE_KEY=1 explicitly."
+            ) from exc
 
     def _unprotect_bytes(self, blob: bytes) -> bytes:
         if blob.startswith(b"DPAPI1:"):
             return _win_dpapi_unprotect(blob[len(b"DPAPI1:") :])
+        if blob.startswith(b"KEYRING1:"):
+            import keyring  # type: ignore[import-not-found]
+
+            val = keyring.get_password("pentest-memory", "vault-master-key")
+            if not val:
+                raise RuntimeError("Vault key missing from OS keyring.")
+            return base64.urlsafe_b64decode(val.encode("ascii"))
         if blob.startswith(b"RAWB64:"):
+            if os.name == "nt" and os.environ.get("PENTEST_MEMORY_ALLOW_FILE_KEY") != "1":
+                raise RuntimeError(
+                    "Refusing unencrypted RAWB64 vault key on Windows without explicit override."
+                )
             return base64.urlsafe_b64decode(blob[len(b"RAWB64:") :])
         raise ValueError("Unrecognized vault key format")
 
@@ -76,7 +106,9 @@ def _win_dpapi_protect(data: bytes) -> bytes:
     in_buf = ctypes.create_string_buffer(data, len(data))
     in_blob = DATA_BLOB(len(data), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_byte)))
     out_blob = DATA_BLOB()
-    if not crypt32.CryptProtectData(ctypes.byref(in_blob), "PentestMemoryVault", None, None, None, 0, ctypes.byref(out_blob)):
+    if not crypt32.CryptProtectData(
+        ctypes.byref(in_blob), "PentestMemoryVault", None, None, None, 0, ctypes.byref(out_blob)
+    ):
         raise OSError("CryptProtectData failed")
     try:
         return ctypes.string_at(out_blob.pbData, out_blob.cbData)
@@ -96,7 +128,9 @@ def _win_dpapi_unprotect(data: bytes) -> bytes:
     in_buf = ctypes.create_string_buffer(data, len(data))
     in_blob = DATA_BLOB(len(data), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_byte)))
     out_blob = DATA_BLOB()
-    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+    if not crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
+    ):
         raise OSError("CryptUnprotectData failed")
     try:
         return ctypes.string_at(out_blob.pbData, out_blob.cbData)
@@ -118,8 +152,27 @@ class EncryptedVault:
     def sha256_bytes(data: bytes) -> str:
         return hashlib.sha256(data).hexdigest()
 
+    def encrypt_secret_string(self, plaintext: str, *, context: str = "app_secret") -> str:
+        if not plaintext:
+            return ""
+        nonce = os.urandom(12)
+        aesgcm = AESGCM(self.key_manager.get_key())
+        ct = aesgcm.encrypt(nonce, plaintext.encode("utf-8"), context.encode("utf-8"))
+        return "PMSEC1:" + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+    def decrypt_secret_string(self, token: str, *, context: str = "app_secret") -> str:
+        if not token:
+            return ""
+        if not token.startswith("PMSEC1:"):
+            raise ValueError("Invalid encrypted secret format")
+        raw = base64.urlsafe_b64decode(token[len("PMSEC1:") :].encode("ascii"))
+        if len(raw) < 13:
+            raise ValueError("Corrupted encrypted secret")
+        nonce, ct = raw[:12], raw[12:]
+        aesgcm = AESGCM(self.key_manager.get_key())
+        return aesgcm.decrypt(nonce, ct, context.encode("utf-8")).decode("utf-8")
+
     def _resolve_vault_path(self, vault_ref: str) -> Path:
-        # Strict path traversal protection
         candidate = (self.vault_dir / vault_ref).resolve()
         root = self.vault_dir.resolve()
         if not str(candidate).startswith(str(root) + os.sep) and candidate != root:

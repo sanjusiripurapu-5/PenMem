@@ -238,8 +238,9 @@ def compute_investigation_intelligence(
     conn: sqlite3.Connection, engagement_id: str
 ) -> dict[str, Any]:
     """
-    Compute explainable Investigation Coverage Score (not a security rating!),
-    unassessed services, evidence gaps, root-cause clusters, and prioritized findings.
+    Compute explainable Engagement Progress Score (not a target security rating!),
+    unassessed services (accounting for activities and findings), evidence gaps,
+    root-cause clusters (by shared technology/service/rule), and prioritized findings.
     """
     assets = conn.execute(
         "SELECT id, asset_type, canonical_value, metadata_json FROM assets WHERE engagement_id = ? AND is_deleted = 0",
@@ -249,9 +250,11 @@ def compute_investigation_intelligence(
         "SELECT * FROM findings WHERE engagement_id = ? AND is_deleted = 0",
         (engagement_id,),
     ).fetchall()
-    activities_count = int(
-        conn.execute("SELECT COUNT(*) AS c FROM activities WHERE engagement_id = ? AND is_deleted = 0", (engagement_id,)).fetchone()["c"]
-    )
+    activities = conn.execute(
+        "SELECT id, activity_type, title, source_tool, target, notes FROM activities WHERE engagement_id = ? AND is_deleted = 0",
+        (engagement_id,),
+    ).fetchall()
+    activities_count = len(activities)
     scope_count = int(
         conn.execute("SELECT COUNT(*) AS c FROM scope_entries WHERE engagement_id = ? AND exclusion_flag = 0", (engagement_id,)).fetchone()["c"]
     )
@@ -260,11 +263,28 @@ def compute_investigation_intelligence(
     )
 
     finding_ids_by_asset = {f["asset_id"] for f in findings if f["asset_id"]}
-    unassessed_services = [
-        {"id": a["id"], "canonical_value": a["canonical_value"], "metadata": json.loads(a["metadata_json"] or "{}")}
-        for a in assets
-        if a["asset_type"] == "service" and a["id"] not in finding_ids_by_asset
+    # Activities (other than raw discovery imports) count as assessment checks against matching targets/ports
+    assessment_activities = [
+        a for a in activities if a["activity_type"] not in ("discovery_import",)
     ]
+    unassessed_services: list[dict[str, Any]] = []
+    services_total = 0
+    for a in assets:
+        if a["asset_type"] != "service":
+            continue
+        services_total += 1
+        meta = json.loads(a["metadata_json"] or "{}")
+        canon = a["canonical_value"]
+        host_part = canon.split(":")[0] if ":" in canon else canon
+        port_str = str(meta.get("port", ""))
+        has_finding = a["id"] in finding_ids_by_asset
+        has_activity = any(
+            (act["target"] and (host_part in act["target"] or canon in act["target"]))
+            or (port_str and port_str in f"{act['title']} {act['notes'] or ''}")
+            for act in assessment_activities
+        )
+        if not has_finding and not has_activity:
+            unassessed_services.append({"id": a["id"], "canonical_value": canon, "metadata": meta})
 
     ev_counts = {
         r["finding_id"]: int(r["c"])
@@ -292,21 +312,31 @@ def compute_investigation_intelligence(
         conn.execute("SELECT COUNT(*) AS c FROM checklist_items WHERE engagement_id = ? AND status IN ('tested', 'not_applicable')", (engagement_id,)).fetchone()["c"]
     )
 
-    # Coverage score (transparent contributing factors)
+    # Engagement Progress Score (transparent contributing factors)
     scope_pts = 20 if scope_count > 0 else 0
-    act_pts = min(25, activities_count * 5)
-    asset_pts = 20 if len(assets) > 0 else 0
+    act_pts = min(20, activities_count * 4)
+    svc_assessed_ratio = (
+        (services_total - len(unassessed_services)) / services_total if services_total > 0 else (1.0 if len(assets) > 0 and activities_count > 0 else 0.0)
+    )
+    svc_pts = round(25 * svc_assessed_ratio)
     val_ratio = (len(findings) - len(unvalidated_findings)) / len(findings) if findings else 0.0
     val_pts = round(20 * val_ratio) if findings else (10 if activities_count > 0 else 0)
     chk_pts = round(15 * (chk_done / chk_total)) if chk_total > 0 else 0
-    coverage_score = min(100, scope_pts + act_pts + asset_pts + val_pts + chk_pts)
+    coverage_score = min(100, scope_pts + act_pts + svc_pts + val_pts + chk_pts)
 
-    # Root cause clustering by affected asset / service
+    # Root cause clustering by shared service/technology/rule prefix (not solely affected asset)
     clusters_map: dict[str, list[dict[str, Any]]] = {}
-    asset_lookup = {a["id"]: a["canonical_value"] for a in assets}
+    asset_meta_lookup = {a["id"]: json.loads(a["metadata_json"] or "{}") for a in assets}
     for f in findings:
-        key = asset_lookup.get(f["asset_id"], "unassigned")
-        clusters_map.setdefault(key, []).append({"id": f["id"], "title": f["title"], "severity": f["severity"]})
+        ameta = asset_meta_lookup.get(f["asset_id"], {})
+        svc_name = ameta.get("service") or ameta.get("product")
+        if svc_name:
+            cluster_key = f"service:{svc_name}"
+        elif f["title"].startswith("[") and "]" in f["title"]:
+            cluster_key = f"rule:{f['title'][1:f['title'].index(']')]}"
+        else:
+            cluster_key = f"severity:{f['severity']}"
+        clusters_map.setdefault(cluster_key, []).append({"id": f["id"], "title": f["title"], "severity": f["severity"]})
     root_cause_clusters = [
         {"group": grp, "count": len(items), "findings": items}
         for grp, items in clusters_map.items()
@@ -366,12 +396,13 @@ def compute_investigation_intelligence(
         recommendations.append(f"Investigate {open_hypotheses} open hypothesis/hypotheses on the Investigation Board.")
 
     return {
+        "engagement_progress_score": coverage_score,
         "coverage_score": coverage_score,
-        "coverage_disclaimer": "Coverage score measures recorded investigation completeness, not target security.",
+        "coverage_disclaimer": "Engagement progress score reflects recorded assessment activity and checklist completion, not target security.",
         "coverage_factors": {
             "scope_defined": scope_pts,
             "activity_depth": act_pts,
-            "asset_discovery": asset_pts,
+            "services_assessed": svc_pts,
             "finding_validation": val_pts,
             "checklist_completion": chk_pts,
         },

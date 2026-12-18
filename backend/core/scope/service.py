@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import ipaddress
+import posixpath
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from backend.core.engagements.service import get_engagement
 from backend.security.audit.service import record_audit_event
@@ -124,25 +125,95 @@ def remove_scope_entry(
     return True
 
 
-def _extract_host_and_path(raw: str) -> tuple[str, str]:
-    text = raw.strip().lower()
-    if "://" in text:
+def _normalize_url_path(raw_path: str) -> str:
+    decoded = raw_path or "/"
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    decoded = decoded.replace("\\", "/")
+    if not decoded.startswith("/"):
+        decoded = "/" + decoded
+    norm = posixpath.normpath(decoded)
+    # posixpath.normpath("//a") -> "//a"; collapse leading double slashes
+    while norm.startswith("//"):
+        norm = norm[1:]
+    return norm
+
+
+def _default_port(scheme: str) -> int | None:
+    if scheme == "http":
+        return 80
+    if scheme == "https":
+        return 443
+    return None
+
+
+def _parse_target(raw: str) -> tuple[str | None, str, int | None, str]:
+    """Return (scheme, host_or_cidr, port, normalized_path)."""
+    text = raw.strip()
+    lowered = text.lower()
+    if "://" in lowered:
         parsed = urlparse(text)
+        scheme = parsed.scheme.lower()
         host = (parsed.hostname or "").lower().rstrip(".")
-        path = parsed.path or "/"
-        return host, path
-    # Strip optional port for host/ip checks when not an IPv6 literal with colons
-    if text.count(":") == 1 and "/" not in text:
-        host_part = text.split(":", 1)[0]
-        return host_part.rstrip("."), ""
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        path = _normalize_url_path(parsed.path or "/")
+        return scheme, host, port, path
+
+    # Bracketed IPv6 with optional :port, e.g. [::1]:80 or [::1]/path
+    if text.startswith("["):
+        end_bracket = text.find("]")
+        if end_bracket != -1:
+            host = text[1:end_bracket].lower()
+            rest = text[end_bracket + 1 :]
+            port: int | None = None
+            path_part = ""
+            if rest.startswith(":"):
+                port_str, _, path_rest = rest[1:].partition("/")
+                if port_str.isdigit():
+                    port = int(port_str)
+                if path_rest:
+                    path_part = "/" + path_rest
+            elif rest.startswith("/"):
+                path_part = rest
+            return None, host, port, _normalize_url_path(path_part) if path_part else ""
+
+    # Bare IPv6 address (no brackets, multiple colons, no '/')
+    if ":" in text and "/" not in text:
+        try:
+            ip_obj = ipaddress.ip_address(text)
+            return None, str(ip_obj).lower(), None, ""
+        except ValueError:
+            pass
+
+    # CIDR block (IPv4 or IPv6)
     if "/" in text:
         try:
-            ipaddress.ip_network(text, strict=False)
-            return text, ""
+            net = ipaddress.ip_network(text, strict=False)
+            return None, str(net).lower(), None, ""
         except ValueError:
-            host_part, _, rest = text.partition("/")
-            return host_part.rstrip("."), "/" + rest
-    return text.rstrip("."), ""
+            pass
+
+    # host:port or host:port/path
+    if ":" in text:
+        host_part, _, rest = text.partition(":")
+        if "/" in rest:
+            port_str, _, path_rest = rest.partition("/")
+            port_val = int(port_str) if port_str.isdigit() else None
+            return None, host_part.lower().rstrip("."), port_val, _normalize_url_path("/" + path_rest)
+        if rest.isdigit():
+            return None, host_part.lower().rstrip("."), int(rest), ""
+
+    if "/" in text:
+        host_part, _, path_rest = text.partition("/")
+        return None, host_part.lower().rstrip("."), None, _normalize_url_path("/" + path_rest)
+
+    return None, lowered.rstrip("."), None, ""
 
 
 def _parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -152,42 +223,64 @@ def _parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | Non
         return None
 
 
+def _parse_network(value: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    try:
+        return ipaddress.ip_network(value.strip("[]"), strict=False)
+    except ValueError:
+        return None
+
+
+def _path_matches_prefix(cand_path: str, rule_path: str) -> bool:
+    if rule_path == "/":
+        return True
+    rule_clean = rule_path.rstrip("/")
+    cand_clean = cand_path.rstrip("/") or "/"
+    return cand_clean == rule_clean or cand_clean.startswith(rule_clean + "/")
+
+
 def _matches_entry(candidate_raw: str, entry: ScopeEntry) -> bool:
-    cand_host, cand_path = _extract_host_and_path(candidate_raw)
-    rule_raw = entry.target.strip().lower()
-    rule_host, rule_path = _extract_host_and_path(rule_raw)
+    cand_scheme, cand_host, cand_port, cand_path = _parse_target(candidate_raw)
+    rule_scheme, rule_host, rule_port, rule_path = _parse_target(entry.target)
 
     if entry.target_type == ScopeTargetType.CIDR:
-        try:
-            net = ipaddress.ip_network(rule_raw, strict=False)
-        except ValueError:
+        rule_net = _parse_network(entry.target.strip())
+        if rule_net is None:
             return False
         cand_ip = _parse_ip(cand_host)
         if cand_ip is not None:
-            return cand_ip in net
-        try:
-            cand_net = ipaddress.ip_network(cand_host, strict=False)
-            return cand_net.subnet_of(net)  # type: ignore[arg-type]
-        except ValueError:
-            return False
+            return cand_ip in rule_net
+        cand_net = _parse_network(cand_host)
+        if cand_net is not None and cand_net.version == rule_net.version:
+            if entry.exclusion_flag:
+                return cand_net.overlaps(rule_net)
+            return cand_net.subnet_of(rule_net)  # type: ignore[arg-type]
+        return False
 
     if entry.target_type == ScopeTargetType.IP_ADDRESS:
-        cand_ip = _parse_ip(cand_host)
         rule_ip = _parse_ip(rule_host)
+        cand_ip = _parse_ip(cand_host)
         if cand_ip is not None and rule_ip is not None:
-            return cand_ip == rule_ip
+            if cand_ip != rule_ip:
+                return False
+            if rule_port is not None and cand_port != rule_port:
+                return False
+            return True
+        cand_net = _parse_network(cand_host)
+        if entry.exclusion_flag and cand_net is not None and rule_ip is not None and cand_net.version == rule_ip.version:
+            return rule_ip in cand_net
         return cand_host == rule_host
 
     if entry.target_type == ScopeTargetType.URL:
-        if "://" in rule_raw and "://" in candidate_raw.strip().lower():
-            p_cand = urlparse(candidate_raw.strip().lower())
-            p_rule = urlparse(rule_raw)
-            if p_cand.scheme != p_rule.scheme:
-                return False
+        if rule_scheme and cand_scheme and cand_scheme != rule_scheme:
+            return False
         if cand_host != rule_host:
             return False
-        if rule_path and rule_path != "/":
-            return cand_path.startswith(rule_path)
+        rule_eff_port = rule_port or (_default_port(rule_scheme) if rule_scheme else None)
+        cand_eff_port = cand_port or (_default_port(cand_scheme) if cand_scheme else None)
+        if rule_eff_port is not None and cand_eff_port is not None and rule_eff_port != cand_eff_port:
+            return False
+        if rule_path:
+            return _path_matches_prefix(cand_path or "/", rule_path)
         return True
 
     if entry.target_type == ScopeTargetType.DOMAIN:
@@ -199,7 +292,7 @@ def _matches_entry(candidate_raw: str, entry: ScopeEntry) -> bool:
     if entry.target_type == ScopeTargetType.HOSTNAME:
         return cand_host == rule_host
 
-    return candidate_raw.strip().lower() == rule_raw
+    return candidate_raw.strip().lower() == entry.target.strip().lower()
 
 
 def validate_target_against_scope(
@@ -207,7 +300,7 @@ def validate_target_against_scope(
 ) -> ScopeValidationResult:
     """
     Deterministic scope check:
-    1. Exclusions ALWAYS override inclusions.
+    1. Exclusions ALWAYS override inclusions (and any CIDR overlap with an exclusion is excluded).
     2. If no scope entries exist at all, return UNKNOWN.
     3. Otherwise match inclusions -> IN_SCOPE, else OUT_OF_SCOPE.
     4. Authorized is true only when explicitly IN_SCOPE and engagement has authorization_notes.
@@ -234,7 +327,7 @@ def validate_target_against_scope(
                 decision=ScopeDecision.EXCLUDED,
                 matched_entry_id=exc.id,
                 matched_target=exc.target,
-                reason=f"Target matches explicit exclusion '{exc.target}' (exclusions override inclusions).",
+                reason=f"Target matches or overlaps explicit exclusion '{exc.target}' (exclusions override inclusions).",
                 authorized=False,
             )
 

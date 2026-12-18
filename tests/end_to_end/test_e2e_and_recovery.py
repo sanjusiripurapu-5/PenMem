@@ -2,16 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from backend.api.app import create_app
 from backend.api.config import AppSettings
+from tests.conftest import make_authed_client
 from tests.security.test_security_and_boundaries import SAMPLE_NMAP_XML
 
 
 def test_full_end_to_end_investigation_and_backup_restore(tmp_path: Path) -> None:
     app1 = create_app(AppSettings(data_dir=tmp_path / "inst1"))
-    c1 = TestClient(app1)
+    c1 = make_authed_client(app1)
 
     # 1. Create engagement + scope with exclusion
     eng = c1.post(
@@ -100,7 +99,7 @@ def test_full_end_to_end_investigation_and_backup_restore(tmp_path: Path) -> Non
     (inst2_data / "vault.key").write_bytes((tmp_path / "inst1" / "vault.key").read_bytes())
 
     app2 = create_app(AppSettings(data_dir=inst2_data))
-    c2 = TestClient(app2)
+    c2 = make_authed_client(app2)
 
     restore_res = c2.post(
         "/api/v1/backup/restore",

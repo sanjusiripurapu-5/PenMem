@@ -89,8 +89,10 @@ export const InvestigationBoardPage: React.FC<InvestigationBoardPageProps> = ({
       {intel && (
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-4 space-y-2">
-            <p className="text-xs uppercase tracking-wider text-[#8A969E] m-0">Investigation Coverage Score</p>
-            <p className="text-3xl font-bold text-[#E8913C] m-0">{intel.coverage_score} / 100</p>
+            <p className="text-xs uppercase tracking-wider text-[#8A969E] m-0">Engagement Progress Score</p>
+            <p className="text-3xl font-bold text-[#E8913C] m-0">
+              {intel.engagement_progress_score ?? intel.coverage_score} / 100
+            </p>
             <p className="text-[11px] text-[#8A969E] m-0">{intel.coverage_disclaimer}</p>
             <dl className="grid grid-cols-2 gap-1 text-xs pt-2 border-t border-[#2A3339] m-0">
               {Object.entries(intel.coverage_factors).map(([k, v]) => (

@@ -6,9 +6,16 @@ if (-not (Test-Path $python)) {
     throw "Python virtualenv not found at $python. Run 'uv sync --extra dev' in $root first."
 }
 
-Write-Host "Starting Pentest Memory Backend on http://127.0.0.1:8742 ..."
+if (-not $env:PENTEST_MEMORY_API_TOKEN) {
+    $bytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $env:PENTEST_MEMORY_API_TOKEN = [Convert]::ToBase64String($bytes).Replace("+", "-").Replace("/", "_").TrimEnd("=")
+}
+$env:VITE_PM_LOCAL_TOKEN = $env:PENTEST_MEMORY_API_TOKEN
+
+Write-Host "Starting Pentest Memory Backend on http://127.0.0.1:8742 (per-session token enforced)..."
 $backend = Start-Process -FilePath $python `
-    -ArgumentList "-m", "uvicorn", "backend.api.app:create_app", "--factory", "--host", "127.0.0.1", "--port", "8742" `
+    -ArgumentList "-m", "backend.api.main" `
     -WorkingDirectory $root `
     -PassThru -NoNewWindow
 

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import typer
 
 from apps.collector.agent.config import CollectorConfig
-from apps.collector.capture.wrapper import execute_wrapped_command
+from apps.collector.capture.wrapper import (
+    DEFAULT_COMMAND_TIMEOUT_SECONDS,
+    execute_wrapped_command,
+)
 from apps.collector.transport.client import (
     OfflineEventQueue,
     deliver_or_buffer,
     flush_queue,
+    validate_transport_url,
 )
 
 app = typer.Typer(
@@ -27,17 +30,25 @@ def _queue_path(config_dir: Path | None = None) -> Path:
 
 @app.command()
 def configure(
-    url: str = typer.Option(..., "--url", help="Desktop receiver URL (e.g. https://127.0.0.1:8742)"),
+    url: str = typer.Option(..., "--url", help="Desktop receiver URL (https:// required for non-loopback)"),
     device_id: str = typer.Option(..., "--device-id", help="Paired device UUID"),
     token: str = typer.Option(..., "--token", help="Paired device bearer token"),
-    engagement_id: Optional[str] = typer.Option(None, "--engagement", help="Default engagement UUID"),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Default engagement UUID"),
+    tls_pin: str | None = typer.Option(None, "--tls-pin", help="SHA-256 hex fingerprint of server TLS cert"),
 ) -> None:
     """Save collector pairing credentials issued by the Pentest Memory desktop app."""
+    try:
+        validate_transport_url(url)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+
     cfg = CollectorConfig(
         server_url=url,
         device_id=device_id,
         device_token=token,
         default_engagement_id=engagement_id,
+        tls_pin_sha256=tls_pin,
     )
     path = cfg.save()
     typer.echo(f"Collector configuration saved to {path}")
@@ -54,6 +65,7 @@ def status() -> None:
     else:
         typer.echo(f"Server URL: {cfg.server_url}")
         typer.echo(f"Device ID:  {cfg.device_id}")
+        typer.echo(f"TLS Pin:    {cfg.tls_pin_sha256 or '(system CA trust)'}")
         typer.echo(f"Default Engagement: {cfg.default_engagement_id or '(not set)'}")
     typer.echo(f"Buffered offline events: {len(pending)}")
     for item in pending[:5]:
@@ -63,9 +75,9 @@ def status() -> None:
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def run(
     ctx: typer.Context,
-    engagement_id: Optional[str] = typer.Option(None, "--engagement", "-e", help="Target engagement UUID"),
-    target: Optional[str] = typer.Option(None, "--target", "-t", help="Explicit target override"),
-    insecure: bool = typer.Option(False, "--insecure", help="Skip TLS verification for self-signed local certs"),
+    engagement_id: str | None = typer.Option(None, "--engagement", "-e", help="Target engagement UUID"),
+    target: str | None = typer.Option(None, "--target", "-t", help="Explicit target override"),
+    timeout: int = typer.Option(DEFAULT_COMMAND_TIMEOUT_SECONDS, "--timeout", help="Command timeout in seconds"),
 ) -> None:
     """Explicitly wrap and record a single command: `pm run -e <id> -- nmap -sV 192.0.2.10`."""
     cfg = CollectorConfig.load()
@@ -88,27 +100,26 @@ def run(
         device_id=cfg.device_id,
         command=ctx.args,
         target_override=target,
+        timeout_seconds=timeout,
     )
     if envelope.payload.get("output_excerpt"):
         typer.echo(envelope.payload["output_excerpt"])
 
     queue = OfflineEventQueue(_queue_path())
-    ok, msg = deliver_or_buffer(cfg, queue, envelope, verify_tls=not insecure)
+    _ok, msg = deliver_or_buffer(cfg, queue, envelope)
     typer.echo(f"[pm] {msg}")
     raise typer.Exit(code=exit_code)
 
 
 @app.command()
-def flush(
-    insecure: bool = typer.Option(False, "--insecure", help="Skip TLS verification for self-signed local certs"),
-) -> None:
+def flush() -> None:
     """Retry delivering any locally buffered events."""
     cfg = CollectorConfig.load()
     if not cfg:
         typer.echo("Collector is not configured.", err=True)
         raise typer.Exit(code=2)
     queue = OfflineEventQueue(_queue_path())
-    res = flush_queue(cfg, queue, verify_tls=not insecure)
+    res = flush_queue(cfg, queue)
     typer.echo(f"Delivered: {res['delivered']}, Remaining/Failed: {res['failed']}")
 
 

@@ -80,14 +80,21 @@ async def ask_assistant(
         raise ValueError("Engagement not found.")
 
     context = retrieve_engagement_context(conn, request.engagement_id, request.question)
-    sensitivity = classify_sensitivity(request.question, context)
+    bounded_context_text = redact_text(context.render_bounded_prompt_context(max_chars=8000)).text
+    has_sensitive = any(r.entity_type in ("finding", "evidence", "asset") for r in context.records)
+    sensitivity = classify_sensitivity(
+        request.question,
+        bounded_context_text,
+        has_sensitive_entities=has_sensitive,
+    )
 
     ollama_url = settings_dict.get("ollama_url", "http://127.0.0.1:11434")
     ollama_model = settings_dict.get("ollama_model", "llama3.2:3b")
     global_cloud_enabled = bool(settings_dict.get("cloud_ai_enabled", False))
-    cloud_endpoint = settings_dict.get("cloud_endpoint_url", "")
+    cloud_endpoint = str(settings_dict.get("cloud_endpoint_url", "") or "").strip()
     cloud_api_key = settings_dict.get("cloud_api_key", "")
     cloud_model = settings_dict.get("cloud_model", "gpt-4o-mini")
+    cloud_https = cloud_endpoint.lower().startswith("https://")
 
     ollama_ok, _models = await check_ollama_health(ollama_url)
     decision = decide_provider_route(
@@ -97,6 +104,7 @@ async def ask_assistant(
         request_allow_cloud=request.allow_cloud,
         ollama_available=ollama_ok,
         cloud_configured=bool(cloud_endpoint and cloud_api_key),
+        cloud_endpoint_https=cloud_https,
     )
 
     used_route = decision.provider_route
@@ -107,7 +115,7 @@ async def ask_assistant(
         model_used = cloud_model
         try:
             adapter = CloudProviderAdapter(cloud_endpoint, cloud_api_key, cloud_model)
-            raw_resp = await adapter.ask(request.question, context)
+            raw_resp = await adapter.ask(request.question, bounded_context_text)
         except Exception:
             used_route = AiProviderRoute.LOCAL_EXTRACTIVE
             model_used = "extractive-fallback-v1"
@@ -171,7 +179,7 @@ async def ask_assistant(
         unknowns=[str(x) for x in raw_resp.get("unknowns", [])],
         suggested_followup=[str(x) for x in raw_resp.get("suggested_followup", [])],
         citations=citations,
-        sanitized_context_preview=redact_text(context.render_bounded_prompt_context(1800)).text,
+        sanitized_context_preview=bounded_context_text,
     )
 
     conn.execute(

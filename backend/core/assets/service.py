@@ -129,9 +129,9 @@ def upsert_asset(
         """
         INSERT INTO asset_observations (
             id, engagement_id, asset_id, source_activity_id, import_id,
-            observed_value, source_tool, confidence, observed_at
+            observed_value, observed_metadata_json, source_tool, confidence, observed_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             obs_id,
@@ -140,6 +140,7 @@ def upsert_asset(
             payload.source_activity_id,
             import_id,
             payload.original_value,
+            json.dumps(payload.metadata or {}),
             source_tool,
             payload.confidence,
             now.isoformat(),

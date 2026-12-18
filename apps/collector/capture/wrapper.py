@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import ipaddress
 import subprocess
+import threading
 import uuid
 from datetime import datetime, timezone
+from typing import IO
 
 from backend.security.redaction.service import redact_arguments, redact_text
 from shared.event_contracts import EventEnvelope, EventProvenance
 
 COLLECTOR_VERSION = "0.1.0"
 MAX_OUTPUT_EXCERPT_CHARS = 16000
+MAX_STREAM_CAPTURE_BYTES = 1024 * 1024  # 1 MiB bounded stream buffer per pipe
+DEFAULT_COMMAND_TIMEOUT_SECONDS = 300
 
 
 def infer_target(args: list[str]) -> str | None:
@@ -29,37 +33,96 @@ def infer_target(args: list[str]) -> str | None:
     return None
 
 
+def _read_bounded_stream(stream: IO[bytes] | None, limit_bytes: int, sink: list[bytes]) -> None:
+    if stream is None:
+        return
+    captured = 0
+    truncated = False
+    try:
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            if captured < limit_bytes:
+                remaining = limit_bytes - captured
+                sink.append(chunk[:remaining])
+                captured += min(len(chunk), remaining)
+                if len(chunk) > remaining:
+                    truncated = True
+            else:
+                truncated = True
+    finally:
+        stream.close()
+    if truncated:
+        sink.append(b"\n[output truncated at bounded buffer limit]\n")
+
+
 def execute_wrapped_command(
     *,
     engagement_id: str,
     device_id: str,
     command: list[str],
     target_override: str | None = None,
+    timeout_seconds: int = DEFAULT_COMMAND_TIMEOUT_SECONDS,
 ) -> tuple[int, EventEnvelope]:
-    """Explicitly run a single user-specified command and package a redacted EventEnvelope."""
+    """
+    Explicitly run a single user-specified command with bounded streaming capture
+    and an execution timeout, packaging a redacted EventEnvelope.
+    """
     if not command:
         raise ValueError("No command provided to wrapper.")
 
     started = datetime.now(timezone.utc)
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         shell=False,
     )
+
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    t_out = threading.Thread(
+        target=_read_bounded_stream,
+        args=(proc.stdout, MAX_STREAM_CAPTURE_BYTES, stdout_chunks),
+        daemon=True,
+    )
+    t_err = threading.Thread(
+        target=_read_bounded_stream,
+        args=(proc.stderr, MAX_STREAM_CAPTURE_BYTES, stderr_chunks),
+        daemon=True,
+    )
+    t_out.start()
+    t_err.start()
+
+    timed_out = False
+    try:
+        returncode = proc.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        returncode = 124
+
+    t_out.join(timeout=2)
+    t_err.join(timeout=2)
     ended = datetime.now(timezone.utc)
 
     program = command[0]
     raw_args = command[1:]
     safe_args, _ = redact_arguments(raw_args)
 
-    combined_output = ""
-    if proc.stdout:
-        combined_output += proc.stdout
-    if proc.stderr:
-        combined_output += ("\n--- stderr ---\n" if combined_output else "") + proc.stderr
+    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    combined_output = stdout_text
+    if stderr_text:
+        combined_output += ("\n--- stderr ---\n" if combined_output else "") + stderr_text
+    if timed_out:
+        combined_output += f"\n[pm: command timed out after {timeout_seconds}s and was terminated]"
 
     redacted_output = redact_text(combined_output[:MAX_OUTPUT_EXCERPT_CHARS]).text
     target = target_override or infer_target(raw_args)
@@ -76,7 +139,8 @@ def execute_wrapped_command(
         payload={
             "program": program,
             "arguments_redacted": safe_args,
-            "exit_code": proc.returncode,
+            "exit_code": returncode,
+            "timed_out": timed_out,
             "started_at": started.isoformat(),
             "ended_at": ended.isoformat(),
             "output_excerpt": redacted_output,
@@ -86,4 +150,4 @@ def execute_wrapped_command(
             collector_version=COLLECTOR_VERSION,
         ),
     )
-    return proc.returncode, envelope
+    return returncode, envelope

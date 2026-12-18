@@ -3,7 +3,7 @@ import { CheckCircle2, ClipboardPaste, Download, Eye, FileLock2, KeyRound, Plus,
 import type { Activity, Asset, CredentialItem, Evidence, Finding } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { ModalDialog } from '../components/ModalDialog';
-import { api } from '../services/api';
+import { api, downloadAuthenticated } from '../services/api';
 
 interface FindingsAndEvidencePageProps {
   mode: 'findings' | 'evidence';
@@ -338,13 +338,19 @@ export const FindingsAndEvidencePage: React.FC<FindingsAndEvidencePageProps> = (
                           <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           Preview
                         </button>
-                        <a
-                          href={`/api/v1/engagements/${engagementId}/evidence/${ev.id}/download?redacted=${ev.has_redacted_derivative}`}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadAuthenticated(
+                              `/engagements/${engagementId}/evidence/${ev.id}/download?redacted=${ev.has_redacted_derivative}`,
+                              ev.has_redacted_derivative ? `redacted_${ev.filename}` : ev.filename,
+                            )
+                          }
                           className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded border border-[#2A3339] text-[#86D1DA] hover:border-[#2E6B72]"
                         >
                           <Download className="w-3.5 h-3.5" aria-hidden="true" />
                           Export
-                        </a>
+                        </button>
                       </div>
                     </td>
                   </tr>

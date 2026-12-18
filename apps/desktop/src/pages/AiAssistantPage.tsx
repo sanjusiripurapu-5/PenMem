@@ -11,6 +11,7 @@ interface AiAssistantPageProps {
 export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) => {
   const [question, setQuestion] = useState('');
   const [allowCloud, setAllowCloud] = useState(false);
+  const [previewedForQuestion, setPreviewedForQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [preview, setPreview] = useState<{
     sensitivity: string;
@@ -42,6 +43,7 @@ export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) 
         allow_cloud: allowCloud,
       });
       setPreview(res);
+      setPreviewedForQuestion(question.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Preview failed');
     }
@@ -50,6 +52,10 @@ export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) 
   const handleAsk = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!question.trim()) return;
+    if (allowCloud && previewedForQuestion !== question.trim()) {
+      setError('Review the sanitized context via "Preview Routing & Context" before sending to an external cloud provider.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {

@@ -3,16 +3,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from backend.api.app import create_app
 from backend.api.config import AppSettings
 from backend.mcp_server import ReadOnlyPentestMcpServer
+from tests.conftest import make_authed_client
 
 
 def test_v2_graph_hypotheses_correlations_retests_credentials_reports_and_mcp(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
 
     eng = client.post("/api/v1/engagements", json={"name": "V2 Corp", "authorization_notes": "Signed"}).json()
     eng_id = eng["id"]
@@ -144,7 +143,7 @@ def test_v2_graph_hypotheses_correlations_retests_credentials_reports_and_mcp(tm
 
 def test_sarif_webfuzz_zap_and_session_log_importers(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
     eng_id = client.post("/api/v1/engagements", json={"name": "Plugin Suite"}).json()["id"]
 
     # SARIF 2.1.0

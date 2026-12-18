@@ -6,21 +6,23 @@ from typing import Any
 import httpx
 
 from backend.intelligence.local_ai.ollama_client import SYSTEM_PROMPT
-from backend.intelligence.retrieval.service import RetrievedContext
 from backend.security.redaction.service import redact_text
 
 
 class CloudProviderAdapter:
-    """Opt-in sanitized cloud inference adapter using an OpenAI-compatible chat endpoint."""
+    """Opt-in sanitized cloud inference adapter using an HTTPS OpenAI-compatible chat endpoint."""
 
     def __init__(self, endpoint_url: str, api_key: str, model: str) -> None:
-        self.endpoint_url = endpoint_url.rstrip("/")
+        cleaned = endpoint_url.strip().rstrip("/")
+        if not cleaned.lower().startswith("https://"):
+            raise ValueError("Cloud AI provider endpoint must use HTTPS.")
+        self.endpoint_url = cleaned
         self.api_key = api_key
         self.model = model
 
-    async def ask(self, question: str, context: RetrievedContext) -> dict[str, Any]:
+    async def ask(self, question: str, bounded_context_text: str) -> dict[str, Any]:
         sanitized_question = redact_text(question).text
-        sanitized_ctx = redact_text(context.render_bounded_prompt_context()).text
+        sanitized_ctx = redact_text(bounded_context_text).text
         payload = {
             "model": self.model,
             "response_format": {"type": "json_object"},

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Download, FileUp, Monitor, Plug, RefreshCw, ShieldAlert, Terminal, Trash2, Upload } from 'lucide-react';
 import type { CollectorDevice, DiagnosticsInfo, NavTab } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
-import { api } from '../services/api';
+import { api, downloadAuthenticated } from '../services/api';
 
 export type ImportToolKind =
   | 'nmap'
@@ -133,7 +133,8 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
 }) => {
   const [platform, setPlatform] = useState('windows-11');
   const [deviceName, setDeviceName] = useState('windows-workstation');
-  const [pairedSecret, setPairedSecret] = useState<{ device_id: string; device_token: string; platform: string } | null>(null);
+  const [allowAllEngagements, setAllowAllEngagements] = useState(false);
+  const [pairedSecret, setPairedSecret] = useState<{ device_id: string; device_token: string; platform: string; allowed: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [ollamaUrl, setOllamaUrl] = useState(settings?.ollama_url ?? 'http://127.0.0.1:11434');
@@ -157,9 +158,27 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
   const handlePair = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const allowedIds = allowAllEngagements
+      ? ['*']
+      : activeEngagementId
+        ? [activeEngagementId]
+        : [];
+    if (allowedIds.length === 0) {
+      setError('Select an active engagement first (or explicitly allow all engagements) before pairing a collector.');
+      return;
+    }
     try {
-      const res = await api.pairDevice({ device_name: deviceName.trim(), platform });
-      setPairedSecret({ device_id: res.device_id, device_token: res.device_token, platform });
+      const res = await api.pairDevice({
+        device_name: deviceName.trim(),
+        platform,
+        allowed_engagement_ids: allowedIds,
+      });
+      setPairedSecret({
+        device_id: res.device_id,
+        device_token: res.device_token,
+        platform,
+        allowed: res.allowed_engagement_ids,
+      });
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Pairing failed');
@@ -317,6 +336,14 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
                 className="bg-[#0A0C0E] border border-[#2A3339] rounded px-3 py-1.5 text-sm text-[#EDE7DC]"
               />
             </div>
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#EDE7DC] cursor-pointer pb-1.5">
+              <input
+                type="checkbox"
+                checked={allowAllEngagements}
+                onChange={(e) => setAllowAllEngagements(e.target.checked)}
+              />
+              <span>Allow all engagements (default: bound to active engagement only)</span>
+            </label>
             <button
               type="submit"
               className="px-3.5 py-1.5 rounded text-sm font-semibold bg-[#E8913C] text-[#0A0C0E] hover:bg-[#F1A052]"
@@ -328,7 +355,7 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
           {pairedSecret && (
             <div className="p-3.5 rounded bg-[#0A0C0E] border border-[#E8913C] text-xs space-y-2.5">
               <p className="font-semibold text-[#E8913C] m-0">
-                Token generated (shown once). Run these commands in your terminal:
+                Token generated (bound to: {pairedSecret.allowed.join(', ')}). Run these commands in your terminal:
               </p>
               {pairedSecret.platform.startsWith('windows') ? (
                 <div className="space-y-1.5">
@@ -339,9 +366,9 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <p className="text-[#8A969E] m-0">Kali / Linux Shell:</p>
+                  <p className="text-[#8A969E] m-0">Kali / Linux Shell (HTTPS + pinned cert required for non-loopback):</p>
                   <pre className="font-mono text-[#86D1DA] overflow-x-auto m-0 p-2 rounded bg-[#151A1E]">
-                    {`python3 -m apps.collector.agent.cli configure --url http://<WINDOWS_HOST>:8742 --device-id ${pairedSecret.device_id} --token ${pairedSecret.device_token} --engagement ${engArg}\npython3 -m apps.collector.agent.cli run -- nmap -sV 192.0.2.10`}
+                    {`python3 -m apps.collector.agent.cli configure --url https://<WINDOWS_HOST>:8742 --tls-pin <CERT_SHA256> --device-id ${pairedSecret.device_id} --token ${pairedSecret.device_token} --engagement ${engArg}\npython3 -m apps.collector.agent.cli run -- nmap -sV 192.0.2.10`}
                   </pre>
                 </div>
               )}
@@ -357,6 +384,7 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
                 <tr>
                   <th scope="col">Device</th>
                   <th scope="col">Platform</th>
+                  <th scope="col">Allowed Engagements</th>
                   <th scope="col">Status</th>
                   <th scope="col">Action</th>
                 </tr>
@@ -364,7 +392,7 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
               <tbody>
                 {devices.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="text-[#8A969E]">
+                    <td colSpan={5} className="text-[#8A969E]">
                       No paired collectors yet.
                     </td>
                   </tr>
@@ -377,6 +405,9 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
                       </th>
                       <td data-label="Platform" className="text-xs text-[#8A969E]">
                         {d.platform}
+                      </td>
+                      <td data-label="Allowed Engagements" className="font-mono text-[11px] text-[#86D1DA]">
+                        {d.allowed_engagement_ids?.length ? d.allowed_engagement_ids.join(', ') : 'none'}
                       </td>
                       <td data-label="Status">
                         <StatusBadge value={d.revoked ? 'revoked' : 'active'} />
@@ -515,13 +546,14 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
           <section className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-4 space-y-3">
             <h2 className="text-sm font-semibold text-[#EDE7DC] m-0">Backup & Restore</h2>
             <div className="flex flex-wrap items-center gap-3">
-              <a
-                href="/api/v1/backup/export"
+              <button
+                type="button"
+                onClick={() => void downloadAuthenticated('/backup/export', 'pentest-memory-backup.zip')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium bg-[#2E6B72] text-[#EDE7DC] hover:bg-[#387F87]"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
                 Export Verified Backup (.zip)
-              </a>
+              </button>
             </div>
             <form onSubmit={handleRestore} className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#2A3339]">
               <input

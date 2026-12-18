@@ -337,6 +337,7 @@ export interface CollectorDevice {
   device_name: string;
   platform: string;
   collector_version: string;
+  allowed_engagement_ids: string[];
   revoked: boolean;
   last_seen_at: string | null;
   created_at: string;
@@ -418,6 +419,7 @@ export interface CorrelationSuggestion {
 }
 
 export interface IntelligenceSummary {
+  engagement_progress_score?: number;
   coverage_score: number;
   coverage_disclaimer: string;
   coverage_factors: Record<string, number>;

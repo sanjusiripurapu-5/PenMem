@@ -13,7 +13,7 @@ import { InvestigationBoardPage } from './pages/InvestigationBoardPage';
 import { ReplayAndDiffPage } from './pages/ReplayAndDiffPage';
 import { ReportsAndToolsPage } from './pages/ReportsAndToolsPage';
 import { IntegrationsAndSettingsPage, type ImportToolKind } from './pages/IntegrationsAndSettingsPage';
-import { api } from './services/api';
+import { api, setSessionLocalApiToken } from './services/api';
 import type {
   Activity,
   Asset,
@@ -100,6 +100,7 @@ export function App() {
   const [importError, setImportError] = useState<string | null>(null);
 
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [manualTokenInput, setManualTokenInput] = useState('');
 
   const refreshGlobal = useCallback(async () => {
     try {
@@ -331,13 +332,37 @@ export function App() {
           className="mb-4 p-3 rounded border border-[#E05D5D] bg-[#E05D5D]/15 text-sm text-[#F59B9B] flex flex-wrap items-center justify-between gap-3"
         >
           <span>Backend connection error: {globalError}</span>
-          <button
-            type="button"
-            onClick={() => void refreshAll()}
-            className="px-3 py-1 rounded text-xs font-semibold bg-[#151A1E] border border-[#E05D5D]/60 text-[#EDE7DC] hover:border-[#E8913C]"
-          >
-            Retry Connection
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {globalError.includes('401') && (
+              <>
+                <input
+                  type="password"
+                  aria-label="Session API Token"
+                  value={manualTokenInput}
+                  onChange={(e) => setManualTokenInput(e.target.value)}
+                  placeholder="Paste X-PM-Local-Token..."
+                  className="bg-[#0A0C0E] border border-[#2A3339] rounded px-2.5 py-1 text-xs font-mono text-[#EDE7DC] w-56"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSessionLocalApiToken(manualTokenInput);
+                    void refreshAll();
+                  }}
+                  className="px-3 py-1 rounded text-xs font-semibold bg-[#E8913C] text-[#0A0C0E]"
+                >
+                  Unlock
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              className="px-3 py-1 rounded text-xs font-semibold bg-[#151A1E] border border-[#E05D5D]/60 text-[#EDE7DC] hover:border-[#E8913C]"
+            >
+              Retry Connection
+            </button>
+          </div>
         </div>
       )}
 

@@ -4,7 +4,7 @@ import asyncio
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -119,21 +119,39 @@ def poll_graph_events_endpoint(
 
 @router.get("/engagements/{engagement_id}/events/stream")
 async def stream_graph_events_endpoint(
+    request: Request,
     engagement_id: str,
     since_seq: int = Query(default=0, ge=0),
+    last_event_id: str | None = Header(default=None),
     container: AppContainer = Depends(get_container),
 ) -> StreamingResponse:
+    start_cursor = since_seq
+    if last_event_id and last_event_id.isdigit():
+        start_cursor = max(start_cursor, int(last_event_id))
+
     async def event_gen():
-        cursor = since_seq
-        for _ in range(120):
+        cursor = start_cursor
+        idle_ticks = 0
+        while not await request.is_disconnected():
             with container.db.session() as conn:
                 events = graph_svc.list_graph_events_since(conn, engagement_id, since_seq=cursor)
-            for ev in events:
-                cursor = max(cursor, int(ev["seq"]))
-                yield f"id: {ev['seq']}\nevent: {ev['event_type']}\ndata: {json.dumps(ev)}\n\n"
-            await asyncio.sleep(2.0)
+            if events:
+                idle_ticks = 0
+                for ev in events:
+                    cursor = max(cursor, int(ev["seq"]))
+                    # Emit standard unnamed SSE data frames so general onmessage handles all updates
+                    yield f"id: {ev['seq']}\ndata: {json.dumps(ev)}\n\n"
+            else:
+                idle_ticks += 1
+                if idle_ticks % 10 == 0:
+                    yield ": keepalive\n\n"
+            await asyncio.sleep(1.5)
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # --- Temporal Diff & Replay ---

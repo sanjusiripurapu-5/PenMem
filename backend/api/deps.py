@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hmac
 import json
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
@@ -18,12 +20,36 @@ class AppContainer:
     def __init__(self, settings: AppSettings) -> None:
         self.settings = settings
         self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+        # Always enforce a non-empty per-launch local API token (fail closed)
+        if not self.settings.local_api_token:
+            self.settings.local_api_token = secrets.token_urlsafe(32)
         self.db = DatabaseManager(settings.db_path)
         apply_migrations(self.db, backup_dir=settings.backups_dir)
         self.key_manager = VaultKeyManager(settings.key_file)
         self.vault = EncryptedVault(settings.vault_dir, self.key_manager)
-        self.collector_limiter = SlidingWindowRateLimiter(max_requests=180, window_seconds=60)
+        self.collector_limiter = SlidingWindowRateLimiter(max_requests=180, window_seconds=60, max_keys=4096)
+        self.unauth_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60, max_keys=1024)
         self._seed_default_integrations()
+        self._migrate_plaintext_cloud_key()
+
+    def _migrate_plaintext_cloud_key(self) -> None:
+        """Encrypt any legacy plaintext cloud_api_key row in app_settings and purge plaintext."""
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT value_json FROM app_settings WHERE key = 'cloud_api_key'").fetchone()
+            if row:
+                raw_val = json.loads(row["value_json"])
+                if isinstance(raw_val, str) and raw_val.strip():
+                    enc_val = self.vault.encrypt_secret_string(raw_val.strip(), context="cloud_api_key")
+                    now = datetime.now(timezone.utc).isoformat()
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (key, value_json, updated_at)
+                        VALUES ('cloud_api_key_enc', ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                        """,
+                        (json.dumps(enc_val), now),
+                    )
+                conn.execute("DELETE FROM app_settings WHERE key = 'cloud_api_key'")
 
     def _seed_default_integrations(self) -> None:
         defaults = [
@@ -67,24 +93,50 @@ class AppContainer:
         }
         rows = conn.execute("SELECT key, value_json FROM app_settings").fetchall()
         for row in rows:
-            base[row["key"]] = json.loads(row["value_json"])
+            k = row["key"]
+            if k == "cloud_api_key_enc":
+                enc_token = json.loads(row["value_json"])
+                if isinstance(enc_token, str) and enc_token:
+                    try:
+                        base["cloud_api_key"] = self.vault.decrypt_secret_string(enc_token, context="cloud_api_key")
+                    except Exception:
+                        base["cloud_api_key"] = ""
+            elif k != "cloud_api_key":
+                base[k] = json.loads(row["value_json"])
         return base
 
     def update_runtime_settings(
         self, conn: sqlite3.Connection, updates: dict[str, Any]
     ) -> dict[str, Any]:
+        if "cloud_endpoint_url" in updates and updates["cloud_endpoint_url"]:
+            url = str(updates["cloud_endpoint_url"]).strip()
+            if not url.lower().startswith("https://"):
+                raise ValueError("Cloud AI endpoint URL must use HTTPS.")
+
         allowed = {
             "ollama_url",
             "ollama_model",
             "cloud_ai_enabled",
             "cloud_endpoint_url",
             "cloud_model",
-            "cloud_api_key",
             "auto_redact_on_import",
         }
         now = datetime.now(timezone.utc).isoformat()
         for key, val in updates.items():
-            if key in allowed:
+            if key == "cloud_api_key" and isinstance(val, str):
+                if val.strip():
+                    enc_val = self.vault.encrypt_secret_string(val.strip(), context="cloud_api_key")
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (key, value_json, updated_at)
+                        VALUES ('cloud_api_key_enc', ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                        """,
+                        (json.dumps(enc_val), now),
+                    )
+                else:
+                    conn.execute("DELETE FROM app_settings WHERE key = 'cloud_api_key_enc'")
+            elif key in allowed:
                 conn.execute(
                     """
                     INSERT INTO app_settings (key, value_json, updated_at)
@@ -104,7 +156,10 @@ def verify_local_api_access(
     request: Request,
     x_pm_local_token: str | None = Header(default=None),
 ) -> None:
+    """Fail closed unless a matching per-session local API token is presented."""
     container = get_container(request)
     expected = container.settings.local_api_token
-    if expected and x_pm_local_token != expected:
-        raise HTTPException(status_code=401, detail="Invalid or missing local API token.")
+    if not expected or not x_pm_local_token:
+        raise HTTPException(status_code=401, detail="Missing local API token.")
+    if not hmac.compare_digest(x_pm_local_token, expected):
+        raise HTTPException(status_code=401, detail="Invalid local API token.")

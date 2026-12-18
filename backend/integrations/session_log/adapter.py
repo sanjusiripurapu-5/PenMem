@@ -20,7 +20,7 @@ from shared.schemas import ActivityCreate, ActivityType, EvidenceType, Retention
 MAX_SESSION_LOG_BYTES = 10 * 1024 * 1024
 
 _ZSH_EXTENDED_RE = re.compile(r"^:\s*(\d+):\d+;(.*)$")
-_PROMPT_CMD_RE = re.compile(r"^(?:[$#]|PS\s+[^>]+>)\s*(.+)$")
+_PROMPT_CMD_RE = re.compile(r"^(?:\$|PS\s+[^>]+>|[A-Za-z0-9_.-]+@[^#\$]+[#\$])\s*(.+)$")
 
 
 class SessionLogAdapter(IntegrationAdapter):

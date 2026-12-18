@@ -52,10 +52,14 @@ export const ReplayAndDiffPage: React.FC<ReplayAndDiffPageProps> = ({ engagement
     | {
         newly_discovered_count: number;
         not_observed_this_time_count: number;
+        changed_services_count?: number;
         persisting_count: number;
         dependent_findings_count: number;
       }
     | undefined;
+  const changedServices = (diffResult?.changed_services as
+    | Array<{ canonical_value: string; changes: Record<string, { before: unknown; after: unknown }> }>
+    | undefined) ?? [];
 
   return (
     <div className="space-y-6">
@@ -130,10 +134,14 @@ export const ReplayAndDiffPage: React.FC<ReplayAndDiffPageProps> = ({ engagement
           </p>
         ) : (
           <div className="space-y-3 text-xs">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <div className="p-2.5 rounded bg-[#0A0C0E] border border-[#4AA37A]/50">
                 <p className="text-[#8A969E] m-0">Newly Discovered</p>
                 <p className="text-lg font-bold text-[#8EE0B8] m-0">{summary?.newly_discovered_count ?? 0}</p>
+              </div>
+              <div className="p-2.5 rounded bg-[#0A0C0E] border border-[#E8913C]/50">
+                <p className="text-[#8A969E] m-0">Changed Versions</p>
+                <p className="text-lg font-bold text-[#E8913C] m-0">{summary?.changed_services_count ?? 0}</p>
               </div>
               <div className="p-2.5 rounded bg-[#0A0C0E] border border-[#E8913C]/50">
                 <p className="text-[#8A969E] m-0">Not Observed This Time</p>
@@ -148,6 +156,18 @@ export const ReplayAndDiffPage: React.FC<ReplayAndDiffPageProps> = ({ engagement
                 <p className="text-lg font-bold text-[#F59B9B] m-0">{summary?.dependent_findings_count ?? 0}</p>
               </div>
             </div>
+            {changedServices.length > 0 && (
+              <ul className="space-y-1 list-none p-0 m-0">
+                {changedServices.map((cs, i) => (
+                  <li key={i} className="p-2 rounded bg-[#0A0C0E] border border-[#2A3339] font-mono text-[11px]">
+                    <span className="text-[#86D1DA]">{cs.canonical_value}</span>:{' '}
+                    {Object.entries(cs.changes)
+                      .map(([k, v]) => `${k} (${String(v.before || 'none')} -> ${String(v.after || 'none')})`)
+                      .join(', ')}
+                  </li>
+                ))}
+              </ul>
+            )}
             <p className="text-[#8A969E] m-0">
               Note: &quot;Not observed this time&quot; indicates absence in the latest import and does not automatically mark an asset or finding as removed/fixed.
             </p>

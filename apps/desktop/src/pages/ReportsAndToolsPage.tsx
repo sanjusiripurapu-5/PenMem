@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BookOpen, Calculator, Download, FileText, Wrench } from 'lucide-react';
-import { api } from '../services/api';
+import { api, downloadAuthenticated } from '../services/api';
 
 interface ReportsAndToolsPageProps {
   engagementId: string | null;
@@ -86,20 +86,32 @@ export const ReportsAndToolsPage: React.FC<ReportsAndToolsPageProps> = ({ engage
               <span>Include unverified / needs-validation findings (confirmed only by default)</span>
             </label>
             <div className="flex flex-wrap gap-2">
-              <a
-                href={`/api/v1/engagements/${engagementId}/reports/export?format=markdown&include_unconfirmed=${includeUnconfirmed}`}
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadAuthenticated(
+                    `/engagements/${engagementId}/reports/export?format=markdown&include_unconfirmed=${includeUnconfirmed}`,
+                    'assessment-report.md',
+                  )
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold bg-[#E8913C] text-[#0A0C0E]"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 Export Markdown (.md)
-              </a>
-              <a
-                href={`/api/v1/engagements/${engagementId}/reports/export?format=html&include_unconfirmed=${includeUnconfirmed}`}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadAuthenticated(
+                    `/engagements/${engagementId}/reports/export?format=html&include_unconfirmed=${includeUnconfirmed}`,
+                    'assessment-report.html',
+                  )
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold bg-[#2E6B72] text-[#EDE7DC]"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 Export Print-Ready HTML (.html)
-              </a>
+              </button>
             </div>
           </div>
         )}

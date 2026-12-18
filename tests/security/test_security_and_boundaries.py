@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
-
-from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
 from backend.api.config import AppSettings
+from tests.conftest import make_authed_client
 
 SAMPLE_NMAP_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 <nmaprun scanner="nmap" args="nmap -sV -oX scan.xml 192.0.2.10 192.0.2.50" version="7.95" startstr="2026-12-18">
@@ -37,7 +37,7 @@ SAMPLE_NMAP_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 
 def test_security_malformed_xml_xxe_and_path_traversal(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
 
     eng = client.post("/api/v1/engagements", json={"name": "SecTest"}).json()
     eng_id = eng["id"]
@@ -76,12 +76,12 @@ def test_security_malformed_xml_xxe_and_path_traversal(tmp_path: Path) -> None:
 
 def test_collector_auth_revocation_and_idempotency(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
 
     eng = client.post("/api/v1/engagements", json={"name": "Collector Eng"}).json()
     pair = client.post(
         "/api/v1/collector/pair",
-        json={"device_name": "kali-box", "platform": "kali-linux"},
+        json={"device_name": "kali-box", "platform": "kali-linux", "allowed_engagement_ids": [eng["id"]]},
     ).json()
 
     envelope = {
@@ -90,7 +90,7 @@ def test_collector_auth_revocation_and_idempotency(tmp_path: Path) -> None:
         "device_id": pair["device_id"],
         "engagement_id": eng["id"],
         "event_type": "command_completed",
-        "occurred_at": "2026-12-18T12:00:00Z",
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
         "source": "terminal_wrapper",
         "target": "192.0.2.10",
         "payload": {
@@ -126,7 +126,7 @@ def test_collector_auth_revocation_and_idempotency(tmp_path: Path) -> None:
 
 def test_ai_routing_blocks_cloud_without_opt_in_and_excludes_marked_records(tmp_path: Path) -> None:
     app = create_app(AppSettings(data_dir=tmp_path / "data"))
-    client = TestClient(app)
+    client = make_authed_client(app)
 
     eng = client.post(
         "/api/v1/engagements",
