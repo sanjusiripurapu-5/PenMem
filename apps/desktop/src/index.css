@@ -1,0 +1,148 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --pm-bg: #0A0C0E;
+    --pm-surface: #151A1E;
+    --pm-surface-elevated: #1B2228;
+    --pm-text: #EDE7DC;
+    --pm-amber: #E8913C;
+    --pm-teal: #2E6B72;
+    --pm-muted: #8A969E;
+    --pm-border: #2A3339;
+    --pm-danger: #E05D5D;
+    --pm-success: #4AA37A;
+    color-scheme: dark;
+    accent-color: var(--pm-amber);
+    scrollbar-color: #3a464e var(--pm-bg);
+  }
+
+  html, body {
+    background-color: var(--pm-bg);
+    color: var(--pm-text);
+    font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.5;
+    margin: 0;
+  }
+
+  code, pre, .font-mono {
+    font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  :where(a:any-link, button, input, select, textarea, [tabindex="0"]):focus-visible {
+    outline: 2px solid var(--pm-amber);
+    outline-offset: 2px;
+  }
+
+  /* Native modal scroll containment per modern-web-guidance */
+  dialog:modal {
+    overscroll-behavior: contain;
+    background-color: var(--pm-surface);
+    color: var(--pm-text);
+    border: 1px solid var(--pm-border);
+    border-radius: 0.75rem;
+    padding: 0;
+    max-width: min(92vw, 44rem);
+    width: 100%;
+    margin: auto;
+  }
+
+  dialog::backdrop {
+    background-color: rgba(5, 7, 9, 0.78);
+    backdrop-filter: blur(3px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Visually hidden skip-link / screen-reader utility */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Responsive accessible data table container */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(560px, 72vh);
+  container-type: inline-size;
+  border: 1px solid var(--pm-border);
+  border-radius: 0.5rem;
+  background-color: var(--pm-surface);
+}
+
+.pm-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+  text-align: left;
+}
+
+.pm-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background-color: var(--pm-surface-elevated);
+}
+
+.pm-table th,
+.pm-table td {
+  padding: 0.625rem 0.875rem;
+  border-bottom: 1px solid var(--pm-border);
+  vertical-align: top;
+}
+
+.pm-table th {
+  color: var(--pm-muted);
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+@container (width < 600px) {
+  .pm-table,
+  .pm-table thead,
+  .pm-table tbody,
+  .pm-table tr,
+  .pm-table th,
+  .pm-table td {
+    display: block;
+  }
+
+  .pm-table thead {
+    display: none;
+  }
+
+  .pm-table tr {
+    margin-block-end: 0.75rem;
+    border-bottom: 1px solid var(--pm-border);
+    padding: 0.5rem;
+  }
+
+  .pm-table td {
+    border-bottom: none;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .pm-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    color: var(--pm-muted);
+    font-weight: 600;
+  }
+}
+
+@media (forced-colors: active) {
+  .pm-card, .table-wrapper, dialog:modal {
+    border: 1px solid CanvasText;
+  }
+}
