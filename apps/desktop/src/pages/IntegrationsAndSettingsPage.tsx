@@ -359,7 +359,7 @@ export const IntegrationsAndSettingsPage: React.FC<IntegrationsAndSettingsPagePr
               </p>
               {pairedSecret.platform.startsWith('windows') ? (
                 <div className="space-y-1.5">
-                  <p className="text-[#8A969E] m-0">Windows PowerShell (from <code className="font-mono">c:\PenMem</code>):</p>
+                  <p className="text-[#8A969E] m-0">Windows PowerShell (from <code className="font-mono">C:\PROJECTS\PenMem</code>):</p>
                   <pre className="font-mono text-[#86D1DA] overflow-x-auto m-0 p-2 rounded bg-[#151A1E]">
                     {`.\\scripts\\pm.ps1 configure --url http://127.0.0.1:8742 --device-id ${pairedSecret.device_id} --token ${pairedSecret.device_token} --engagement ${engArg}\n.\\scripts\\pm.ps1 run -- cmd /c systeminfo`}
                   </pre>
