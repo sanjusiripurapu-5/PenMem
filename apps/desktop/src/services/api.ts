@@ -1,5 +1,6 @@
 import type {
   Activity,
+  AiCopilotMode,
   AiStructuredResponse,
   Asset,
   AssetDetail,
@@ -92,7 +93,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       message = 'Unauthorized (HTTP 401): Enter the session API token printed by the backend, or launch via .\\scripts\\dev.ps1.';
     } else if (!parsedDetail && (resp.status === 500 || resp.status === 502 || resp.status === 504)) {
       message =
-        'Backend API is not reachable on http://127.0.0.1:8742. Start it from c:\\PenMem with .\\scripts\\start-backend.ps1 (or run .\\scripts\\dev.ps1) and retry.';
+        'Backend API is not reachable on http://127.0.0.1:8742. Start it from C:\\PROJECTS\\PenMem with .\\scripts\\start-backend.ps1 (or run .\\scripts\\dev.ps1) and retry.';
     }
     throw new Error(message);
   }
@@ -335,7 +336,7 @@ export const api = {
     if (entityType) p.set('entity_type', entityType);
     return request<{ query: string; total: number; items: SearchResultItem[] }>(`/search?${p.toString()}`);
   },
-  previewAi: (body: { engagement_id: string; question: string; allow_cloud: boolean }) =>
+  previewAi: (body: { engagement_id: string; question: string; mode?: AiCopilotMode; allow_cloud: boolean }) =>
     request<{
       sensitivity: string;
       provider_route: string;
@@ -346,8 +347,13 @@ export const api = {
       records_excluded_by_user: number;
       sanitized_preview: string;
     }>('/ai/preview', { method: 'POST', body: JSON.stringify(body) }),
-  askAi: (body: { engagement_id: string; conversation_id?: string; question: string; allow_cloud: boolean }) =>
-    request<AiStructuredResponse>('/ai/ask', { method: 'POST', body: JSON.stringify(body) }),
+  askAi: (body: {
+    engagement_id: string;
+    conversation_id?: string;
+    question: string;
+    mode?: AiCopilotMode;
+    allow_cloud: boolean;
+  }) => request<AiStructuredResponse>('/ai/ask', { method: 'POST', body: JSON.stringify(body) }),
   listConversations: (engId: string) =>
     request<Array<{ id: string; title: string; provider_route: string; created_at: string; messages: Array<{ id: string; role: string; content: string; structured: AiStructuredResponse | null; created_at: string }> }>>(
       `/ai/conversations?engagement_id=${engId}`,
@@ -391,9 +397,18 @@ export const api = {
   // --- v2 Knowledge Graph, Temporal, Intelligence, Credentials, Checklists, Reports & Plugins ---
   getGraph: (
     engId: string,
-    opts?: { centerKey?: string; depth?: number; nodeTypes?: string; validationStates?: string; search?: string; asOf?: string },
+    opts?: {
+      view?: 'all' | 'infrastructure' | 'evidence' | 'attack_path';
+      centerKey?: string;
+      depth?: number;
+      nodeTypes?: string;
+      validationStates?: string;
+      search?: string;
+      asOf?: string;
+    },
   ) => {
     const p = new URLSearchParams();
+    if (opts?.view) p.set('view', opts.view);
     if (opts?.centerKey) p.set('center_key', opts.centerKey);
     if (opts?.depth) p.set('depth', String(opts.depth));
     if (opts?.nodeTypes) p.set('node_types', opts.nodeTypes);
@@ -402,6 +417,12 @@ export const api = {
     if (opts?.asOf) p.set('as_of', opts.asOf);
     return request<KnowledgeGraphData>(`/engagements/${engId}/graph?${p.toString()}`);
   },
+  getEvidenceCorrelations: (engId: string) =>
+    request<{
+      total_evidence: number;
+      exact_duplicates: Array<{ sha256: string; count: number; items: Array<{ id: string; filename: string; created_at: string }> }>;
+      modified_versions: Array<{ filename: string; distinct_hashes: number; items: Array<{ id: string; sha256: string; created_at: string }> }>;
+    }>(`/engagements/${engId}/evidence/correlations`),
   findPaths: (engId: string, sourceKey: string, targetKey: string, includeHypothetical = true) =>
     request<Array<{ path_type: string; hops: number; explanation: string; nodes: Array<{ id: string; label: string }> }>>(
       `/engagements/${engId}/graph/paths?source_key=${encodeURIComponent(sourceKey)}&target_key=${encodeURIComponent(targetKey)}&include_hypothetical=${includeHypothetical}`,

@@ -82,7 +82,25 @@ def diff_imports(
 
     persisting: list[dict[str, Any]] = []
     changed_services: list[dict[str, Any]] = []
-    compare_keys = ("service", "product", "version", "state", "extrainfo", "title", "status_code", "os", "host_status")
+    compare_keys = (
+        "service",
+        "product",
+        "version",
+        "state",
+        "extrainfo",
+        "title",
+        "status_code",
+        "os",
+        "host_status",
+        "port",
+        "scheme",
+        "banner",
+        "tech",
+        "headers",
+        "tls_subject",
+        "tls_issuer",
+        "dns_records",
+    )
 
     for k, cur_item in cur_obs.items():
         if k not in base_obs:

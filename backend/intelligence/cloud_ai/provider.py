@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from backend.intelligence.local_ai.ollama_client import SYSTEM_PROMPT
+from backend.intelligence.local_ai.ollama_client import MODE_INSTRUCTIONS, SYSTEM_PROMPT
 from backend.security.redaction.service import redact_text
 
 
@@ -20,14 +20,15 @@ class CloudProviderAdapter:
         self.api_key = api_key
         self.model = model
 
-    async def ask(self, question: str, bounded_context_text: str) -> dict[str, Any]:
+    async def ask(self, question: str, bounded_context_text: str, *, mode: str = "engagement_analyst") -> dict[str, Any]:
         sanitized_question = redact_text(question).text
         sanitized_ctx = redact_text(bounded_context_text).text
+        mode_hint = MODE_INSTRUCTIONS.get(mode, MODE_INSTRUCTIONS["engagement_analyst"])
         payload = {
             "model": self.model,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": f"{SYSTEM_PROMPT}\n{mode_hint}"},
                 {
                     "role": "user",
                     "content": f"{sanitized_ctx}\n\nUSER QUESTION: {sanitized_question}",

@@ -5,11 +5,13 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 
 class AppSettings(BaseSettings):
     app_name: str = "Pentest Memory"
     app_version: str = "0.1.0"
-    data_dir: Path = Path(os.environ.get("PENTEST_MEMORY_DATA_DIR", str(Path.cwd() / "data")))
+    data_dir: Path = Path(os.environ.get("PENTEST_MEMORY_DATA_DIR", str(_PROJECT_ROOT / "data")))
     host: str = os.environ.get("PENTEST_MEMORY_HOST", "127.0.0.1")
     port: int = int(os.environ.get("PENTEST_MEMORY_PORT", "8742"))
     local_api_token: str | None = os.environ.get("PENTEST_MEMORY_API_TOKEN")

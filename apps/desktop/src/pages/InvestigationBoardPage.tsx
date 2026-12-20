@@ -128,6 +128,39 @@ export const InvestigationBoardPage: React.FC<InvestigationBoardPageProps> = ({
                 </ul>
               </div>
             )}
+            {intel.suggested_tasks && intel.suggested_tasks.length > 0 && (
+              <div className="pt-2 border-t border-[#2A3339] space-y-1.5">
+                <h3 className="text-xs font-semibold text-[#86D1DA] m-0">
+                  Suggested Investigation Leads (Human Approval Required)
+                </h3>
+                <ul className="space-y-1.5 text-xs list-none p-0 m-0 max-h-44 overflow-y-auto">
+                  {intel.suggested_tasks.slice(0, 6).map((st, idx) => (
+                    <li key={idx} className="flex items-center justify-between gap-2 bg-[#0A0C0E] px-2.5 py-2 rounded border border-[#2A3339]">
+                      <div className="min-w-0">
+                        <p className="font-medium text-[#EDE7DC] m-0 truncate">{st.title}</p>
+                        <p className="text-[11px] text-[#8A969E] m-0 truncate">{st.rationale}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.createNote(engagementId, {
+                            item_type: 'task',
+                            title: st.title,
+                            body: `${st.rationale}\nSource Asset ID: ${st.source_asset_id}${st.source_activity_id ? `\nSource Activity ID: ${st.source_activity_id}` : ''}`,
+                            status: 'open',
+                          });
+                          await loadBoard();
+                          await onRefreshGlobal();
+                        }}
+                        className="px-2 py-1 rounded text-[11px] font-semibold bg-[#2E6B72] text-[#EDE7DC] shrink-0 hover:bg-[#387F87]"
+                      >
+                        Approve & Add Task
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </section>
       )}

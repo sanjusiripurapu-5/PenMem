@@ -23,6 +23,7 @@ from shared.schemas import (
     AiProviderRoute,
     AiSourceCitation,
     AiStructuredResponse,
+    AiUncertaintyLevel,
 )
 
 _TAG_RE = re.compile(r"\[((?:ACT|AST|FND|EVD|NOTE):[A-Za-z0-9\-]+)\]")
@@ -79,7 +80,8 @@ async def ask_assistant(
     if not eng:
         raise ValueError("Engagement not found.")
 
-    context = retrieve_engagement_context(conn, request.engagement_id, request.question)
+    mode_val = request.mode.value
+    context = retrieve_engagement_context(conn, request.engagement_id, request.question, mode=mode_val)
     bounded_context_text = redact_text(context.render_bounded_prompt_context(max_chars=8000)).text
     has_sensitive = any(r.entity_type in ("finding", "evidence", "asset") for r in context.records)
     sensitivity = classify_sensitivity(
@@ -90,6 +92,7 @@ async def ask_assistant(
 
     ollama_url = settings_dict.get("ollama_url", "http://127.0.0.1:11434")
     ollama_model = settings_dict.get("ollama_model", "llama3.2:3b")
+    ollama_num_ctx = int(settings_dict.get("ollama_num_ctx", 4096) or 4096)
     global_cloud_enabled = bool(settings_dict.get("cloud_ai_enabled", False))
     cloud_endpoint = str(settings_dict.get("cloud_endpoint_url", "") or "").strip()
     cloud_api_key = settings_dict.get("cloud_api_key", "")
@@ -115,11 +118,11 @@ async def ask_assistant(
         model_used = cloud_model
         try:
             adapter = CloudProviderAdapter(cloud_endpoint, cloud_api_key, cloud_model)
-            raw_resp = await adapter.ask(request.question, bounded_context_text)
+            raw_resp = await adapter.ask(request.question, bounded_context_text, mode=mode_val)
         except Exception:
             used_route = AiProviderRoute.LOCAL_EXTRACTIVE
             model_used = "extractive-fallback-v1"
-            raw_resp = build_extractive_response(request.question, context)
+            raw_resp = build_extractive_response(request.question, context, mode=mode_val)
     elif used_route == AiProviderRoute.LOCAL_OLLAMA:
         try:
             raw_resp = await query_ollama(
@@ -127,14 +130,16 @@ async def ask_assistant(
                 model=ollama_model,
                 question=request.question,
                 context=context,
+                mode=mode_val,
+                num_ctx=ollama_num_ctx,
             )
         except Exception:
             used_route = AiProviderRoute.LOCAL_EXTRACTIVE
             model_used = "extractive-fallback-v1"
-            raw_resp = build_extractive_response(request.question, context)
+            raw_resp = build_extractive_response(request.question, context, mode=mode_val)
     else:
         model_used = "extractive-fallback-v1"
-        raw_resp = build_extractive_response(request.question, context)
+        raw_resp = build_extractive_response(request.question, context, mode=mode_val)
 
     citations = validate_citations(raw_resp, context)
     conv_id = request.conversation_id or str(uuid.uuid4())
@@ -165,10 +170,22 @@ async def ask_assistant(
         (user_msg_id, conv_id, redact_text(request.question).text, sensitivity.value, now.isoformat()),
     )
 
+    raw_unc = str(raw_resp.get("uncertainty", "insufficient_information")).strip().lower()
+    try:
+        uncertainty = AiUncertaintyLevel(raw_unc)
+    except ValueError:
+        uncertainty = (
+            AiUncertaintyLevel.POSSIBLE_HYPOTHESIS
+            if citations
+            else AiUncertaintyLevel.INSUFFICIENT_INFORMATION
+        )
+
     msg_id = str(uuid.uuid4())
     structured = AiStructuredResponse(
         conversation_id=conv_id,
         message_id=msg_id,
+        mode=request.mode,
+        uncertainty=uncertainty,
         provider_route=used_route,
         model_name=model_used,
         sensitivity=sensitivity,

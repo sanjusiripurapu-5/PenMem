@@ -53,6 +53,7 @@ def retrieve_engagement_context(
     engagement_id: str,
     question: str,
     *,
+    mode: str = "engagement_analyst",
     max_records: int = 18,
 ) -> RetrievedContext:
     eng = get_engagement(conn, engagement_id)
@@ -216,12 +217,55 @@ def retrieve_engagement_context(
             continue
         _add("note_task", row["id"], row["title"], f"{row['item_type']} ({row['status']}): {row['body']}")
 
-    # 3. Graph-aware context: summarize confirmed vs suggested edges & open hypotheses
+    # 3. Mode-aware supplemental context (Retests, Hypotheses, Graph Relationships)
+    if mode == "retest_analyst":
+        try:
+            for r in conn.execute(
+                """
+                SELECT rr.id, rr.finding_id, rr.result, rr.notes, rr.retested_at, f.title
+                FROM retest_records rr
+                JOIN findings f ON f.id = rr.finding_id
+                WHERE rr.engagement_id = ? AND f.is_deleted = 0
+                ORDER BY rr.retested_at DESC LIMIT 6
+                """,
+                (engagement_id,),
+            ).fetchall():
+                _add(
+                    "finding",
+                    r["finding_id"],
+                    f"Retest ({r['result']}): {r['title']}",
+                    f"result={r['result']} retested_at={r['retested_at']} notes={r['notes'] or ''}",
+                )
+        except Exception:
+            pass
+
+    if mode in ("evidence_analyst", "engagement_analyst"):
+        try:
+            for r in conn.execute(
+                """
+                SELECT id, title, status, confidence, description
+                FROM hypotheses
+                WHERE engagement_id = ? AND is_deleted = 0
+                ORDER BY updated_at DESC LIMIT 5
+                """,
+                (engagement_id,),
+            ).fetchall():
+                _add(
+                    "note_task",
+                    r["id"],
+                    f"Hypothesis ({r['status']}): {r['title']}",
+                    f"confidence={r['confidence']} {r['description'] or ''}",
+                )
+        except Exception:
+            pass
+
+    # Graph-aware context: summarize confirmed vs suggested edges & open hypotheses
     try:
-        graph = build_engagement_graph(conn, engagement_id, limit=60)
+        edge_limit = 25 if mode == "graph_analyst" else 12
+        graph = build_engagement_graph(conn, engagement_id, limit=80 if mode == "graph_analyst" else 60)
         edge_summaries = [
             f"[{e['validation_status'].upper()}] {e['source']} -[{e['relationship_type']}]-> {e['target']}"
-            for e in graph["edges"][:12]
+            for e in graph["edges"][:edge_limit]
         ]
         if edge_summaries:
             records.append(

@@ -101,6 +101,8 @@ export function App() {
 
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [manualTokenInput, setManualTokenInput] = useState('');
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [cmdFilter, setCmdFilter] = useState('');
 
   const refreshGlobal = useCallback(async () => {
     try {
@@ -175,9 +177,15 @@ export function App() {
     void refreshEngagementData(activeEngagementId);
   }, [activeEngagementId, refreshEngagementData]);
 
-  // Keyboard shortcuts: '/' focuses search; 'n' opens manual activity modal
+  // Keyboard shortcuts: '/' focuses search; 'n' opens manual activity modal; 'Ctrl+K' / 'Cmd+K' opens command palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+        setCmdFilter('');
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const isTyping =
         target?.tagName === 'INPUT' ||
@@ -876,6 +884,57 @@ export function App() {
               </div>
             </>
           )}
+        </div>
+      </ModalDialog>
+
+      {/* Command Palette (Ctrl+K) */}
+      <ModalDialog
+        open={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        title="Command Palette (Ctrl+K)"
+      >
+        <div className="space-y-3 text-xs">
+          <input
+            autoFocus
+            aria-label="Filter commands"
+            value={cmdFilter}
+            onChange={(e) => setCmdFilter(e.target.value)}
+            placeholder="Type a view or action (graph, board, ai, import, report, quick capture)..."
+            className="w-full bg-[#0A0C0E] border border-[#2A3339] rounded px-3 py-2 text-sm text-[#EDE7DC]"
+          />
+          <ul className="space-y-1 max-h-64 overflow-y-auto list-none p-0 m-0">
+            {[
+              { label: 'Go to Dashboard & Handover Snapshot', run: () => setActiveTab('dashboard'), needsEng: false },
+              { label: 'Go to Knowledge Graph & Attack Paths', run: () => setActiveTab('graph'), needsEng: false },
+              { label: 'Go to Investigation Board & Suggested Leads', run: () => setActiveTab('board'), needsEng: false },
+              { label: 'Go to Replay & Attack Surface Diff', run: () => setActiveTab('replay'), needsEng: false },
+              { label: 'Go to Evidence & Credentials Vault', run: () => setActiveTab('evidence'), needsEng: false },
+              { label: 'Go to Investigation AI Copilot', run: () => setActiveTab('ai'), needsEng: false },
+              { label: 'Go to Reports & Offline Utilities', run: () => setActiveTab('reports'), needsEng: false },
+              { label: 'Quick Capture: Log Manual Activity (N)', run: () => setShowNewActivity(true), needsEng: true },
+              { label: 'Action: Import Scan / Recon Output', run: () => openImportModal('nmap'), needsEng: true },
+              { label: 'Action: Create New Engagement', run: () => setShowNewEngagement(true), needsEng: false },
+            ]
+              .filter(
+                (cmd) =>
+                  (!cmd.needsEng || Boolean(activeEngagementId)) &&
+                  cmd.label.toLowerCase().includes(cmdFilter.trim().toLowerCase()),
+              )
+              .map((cmd) => (
+                <li key={cmd.label}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cmd.run();
+                      setShowCommandPalette(false);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded bg-[#0A0C0E] border border-[#2A3339] text-[#EDE7DC] hover:border-[#E8913C]"
+                  >
+                    {cmd.label}
+                  </button>
+                </li>
+              ))}
+          </ul>
         </div>
       </ModalDialog>
     </AppLayout>

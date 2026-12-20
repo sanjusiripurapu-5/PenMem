@@ -76,6 +76,36 @@ export interface EngagementOverview {
     evidence: number;
   };
   last_known_summary: string;
+  handover_snapshot?: {
+    last_activity: {
+      id: string;
+      activity_type: string;
+      title: string;
+      source_tool: string | null;
+      target: string | null;
+      created_at: string;
+    } | null;
+    recent_import: {
+      id: string;
+      source_tool: string;
+      filename: string;
+      created_at: string;
+    } | null;
+    changes_since_last_import: {
+      baseline_filename: string;
+      current_filename: string;
+      newly_discovered_count: number;
+      not_observed_this_time_count: number;
+      changed_services_count: number;
+    } | null;
+    open_hypotheses_count: number;
+    open_hypotheses: Array<{ id: string; title: string; status: string; confidence: number }>;
+    important_discoveries: {
+      open_findings: Array<{ id: string; title: string; severity: string; validation_status: string }>;
+      recent_assets: Array<{ id: string; asset_type: string; canonical_value: string }>;
+    };
+    next_actions: string[];
+  };
   recent_activities: Array<{
     id: string;
     activity_type: string;
@@ -300,9 +330,24 @@ export interface BurpPreviewResult {
   issues_preview: Array<{ name: string; severity: string; host: string; path: string }>;
 }
 
+export type AiCopilotMode =
+  | 'engagement_analyst'
+  | 'graph_analyst'
+  | 'evidence_analyst'
+  | 'finding_assistant'
+  | 'retest_analyst';
+
+export type AiUncertaintyLevel =
+  | 'confirmed'
+  | 'strongly_supported'
+  | 'possible_hypothesis'
+  | 'insufficient_information';
+
 export interface AiStructuredResponse {
   conversation_id: string;
   message_id: string;
+  mode?: AiCopilotMode;
+  uncertainty?: AiUncertaintyLevel;
   provider_route: 'local_ollama' | 'local_extractive' | 'cloud_openai_compat';
   model_name: string;
   sensitivity: 'low_sensitivity' | 'sensitive' | 'highly_sensitive';
@@ -373,11 +418,17 @@ export interface GraphEdge {
   validation_status: 'confirmed' | 'inferred' | 'proposed' | 'rejected' | 'contradicted';
   confidence: number;
   provenance: string;
+  source_activity_id?: string | null;
+  source_evidence_id?: string | null;
   rationale: string | null;
+  first_seen_at?: string;
+  last_seen_at?: string;
 }
 
 export interface KnowledgeGraphData {
   engagement_id: string;
+  view_mode?: 'all' | 'infrastructure' | 'evidence' | 'attack_path';
+  view_guardrail?: string;
   total_nodes: number;
   total_edges: number;
   truncated: boolean;
@@ -442,6 +493,14 @@ export interface IntelligenceSummary {
     factors: Record<string, number>;
   }>;
   recommendations: string[];
+  suggested_tasks?: Array<{
+    title: string;
+    rationale: string;
+    service: string;
+    target: string;
+    source_asset_id: string;
+    source_activity_id: string | null;
+  }>;
 }
 
 export interface CredentialItem {

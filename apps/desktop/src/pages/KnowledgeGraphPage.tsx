@@ -25,6 +25,9 @@ const TYPE_COLORS: Record<string, string> = {
 export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engagementId }) => {
   const [graph, setGraph] = useState<KnowledgeGraphData | null>(null);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
+  const [selectedEdge, setSelectedEdge] = useState<GraphEdge | null>(null);
+  const [graphView, setGraphView] = useState<'all' | 'infrastructure' | 'evidence' | 'attack_path'>('all');
+  const [nodeTypeFilter, setNodeTypeFilter] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
   const [validationFilter, setValidationFilter] = useState<string>('');
   const [centerKey, setCenterKey] = useState<string>('');
@@ -32,7 +35,7 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
   const [viewMode, setViewMode] = useState<'graph' | 'table'>('graph');
   const [pathSource, setPathSource] = useState('');
   const [pathTarget, setPathTarget] = useState('');
-  const [paths, setPaths] = useState<Array<{ path_type: string; hops: number; explanation: string }>>([]);
+  const [paths, setPaths] = useState<Array<{ path_type: string; hops: number; explanation: string; nodes?: Array<{ id: string; label: string }> }>>([]);
   const [bookmarks, setBookmarks] = useState<Array<{ id: string; name: string; state: Record<string, unknown> }>>([]);
   const [bookmarkName, setBookmarkName] = useState('');
   const [liveEventsCount, setLiveEventsCount] = useState(0);
@@ -41,8 +44,10 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
     if (!engagementId) return;
     const [g, bm] = await Promise.all([
       api.getGraph(engagementId, {
+        view: graphView,
         centerKey: centerKey || undefined,
         depth,
+        nodeTypes: nodeTypeFilter || undefined,
         validationStates: validationFilter || undefined,
         search: searchFilter || undefined,
       }),
@@ -50,7 +55,7 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
     ]);
     setGraph(g);
     setBookmarks(bm);
-  }, [engagementId, centerKey, depth, validationFilter, searchFilter]);
+  }, [engagementId, graphView, centerKey, depth, nodeTypeFilter, validationFilter, searchFilter]);
 
   useEffect(() => {
     void loadGraph();
@@ -196,6 +201,39 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
         </div>
       </div>
 
+      {/* Separated Graph View Tabs & Guardrail */}
+      <div className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Graph semantic views">
+          {(
+            [
+              ['all', 'Combined Model'],
+              ['infrastructure', 'Infrastructure Only'],
+              ['evidence', 'Evidence & Provenance'],
+              ['attack_path', 'Attack Path Traversal'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={graphView === id}
+              onClick={() => {
+                setGraphView(id);
+                setSelectedEdge(null);
+              }}
+              className={`px-3 py-1 rounded font-medium border ${
+                graphView === id
+                  ? 'bg-[#E8913C]/15 border-[#E8913C] text-[#E8913C]'
+                  : 'bg-[#0A0C0E] border-[#2A3339] text-[#EDE7DC]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {graph?.view_guardrail && <span className="text-[#8A969E]">{graph.view_guardrail}</span>}
+      </div>
+
       {/* Filter & Progressive Expansion Controls */}
       <div className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-3 flex flex-wrap items-end gap-3 text-xs">
         <div>
@@ -207,8 +245,29 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
             value={searchFilter}
             onChange={(e) => setSearchFilter(e.target.value)}
             placeholder="IP, host, finding..."
-            className="bg-[#0A0C0E] border border-[#2A3339] rounded px-2.5 py-1.5 text-[#EDE7DC] w-48"
+            className="bg-[#0A0C0E] border border-[#2A3339] rounded px-2.5 py-1.5 text-[#EDE7DC] w-40"
           />
+        </div>
+        <div>
+          <label htmlFor="graph-node-type" className="block text-[#8A969E] mb-1">
+            Node Type
+          </label>
+          <select
+            id="graph-node-type"
+            value={nodeTypeFilter}
+            onChange={(e) => setNodeTypeFilter(e.target.value)}
+            className="bg-[#0A0C0E] border border-[#2A3339] rounded px-2.5 py-1.5 text-[#EDE7DC]"
+          >
+            <option value="">All Types</option>
+            <option value="domain">Domain</option>
+            <option value="host">Host</option>
+            <option value="service">Service</option>
+            <option value="endpoint">Endpoint</option>
+            <option value="finding">Finding</option>
+            <option value="evidence">Evidence</option>
+            <option value="hypothesis">Hypothesis</option>
+            <option value="activity">Activity</option>
+          </select>
         </div>
         <div>
           <label htmlFor="graph-val-filter" className="block text-[#8A969E] mb-1">
@@ -302,27 +361,46 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
                     const p1 = posById[edge.source];
                     const p2 = posById[edge.target];
                     if (!p1 || !p2) return null;
+                    const highlightedPath = paths[0]?.nodes?.map((pn) => pn.id) ?? [];
+                    const isOnPath =
+                      highlightedPath.includes(edge.source) && highlightedPath.includes(edge.target);
+                    const isEdgeSelected = selectedEdge?.id === edge.id;
                     const strokeDash =
                       edge.validation_status === 'proposed'
                         ? '3 4'
                         : edge.validation_status === 'inferred'
                           ? '7 4'
                           : undefined;
-                    const color =
-                      edge.validation_status === 'contradicted'
-                        ? '#E05D5D'
-                        : edge.validation_status === 'proposed'
-                          ? '#E8913C'
-                          : '#3A464E';
+                    const color = isEdgeSelected
+                      ? '#FFFFFF'
+                      : isOnPath
+                        ? '#86D1DA'
+                        : edge.validation_status === 'contradicted'
+                          ? '#E05D5D'
+                          : edge.validation_status === 'proposed'
+                            ? '#E8913C'
+                            : '#3A464E';
                     return (
-                      <g key={edge.id}>
+                      <g
+                        key={edge.id}
+                        onClick={() => setSelectedEdge(edge)}
+                        className="cursor-pointer"
+                      >
+                        <line
+                          x1={p1.x}
+                          y1={p1.y}
+                          x2={p2.x}
+                          y2={p2.y}
+                          stroke="transparent"
+                          strokeWidth={10}
+                        />
                         <line
                           x1={p1.x}
                           y1={p1.y}
                           x2={p2.x}
                           y2={p2.y}
                           stroke={color}
-                          strokeWidth={edge.validation_status === 'confirmed' ? 1.8 : 1.3}
+                          strokeWidth={isEdgeSelected || isOnPath ? 2.6 : edge.validation_status === 'confirmed' ? 1.8 : 1.3}
                           strokeDasharray={strokeDash}
                         />
                       </g>
@@ -433,10 +511,16 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
                 </button>
                 <div className="pt-2 border-t border-[#2A3339]">
                   <p className="font-semibold text-[#8A969E] m-0 mb-1">Connected Edges ({selectedEdges.length})</p>
-                  <ul className="space-y-1 max-h-36 overflow-y-auto list-none p-0 m-0">
+                    <ul className="space-y-1 max-h-36 overflow-y-auto list-none p-0 m-0">
                     {selectedEdges.map((e) => (
-                      <li key={e.id} className="font-mono text-[11px] text-[#EDE7DC]">
-                        {e.relationship_type} ({e.validation_status}) · {e.provenance}
+                      <li key={e.id}>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedEdge(e)}
+                          className="text-left w-full font-mono text-[11px] text-[#EDE7DC] hover:text-[#86D1DA]"
+                        >
+                          {e.relationship_type} ({e.validation_status}) · {Math.round(e.confidence * 100)}% · {e.provenance}
+                        </button>
                       </li>
                     ))}
                   </ul>
@@ -444,6 +528,46 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({ engageme
               </div>
             )}
           </section>
+
+          {selectedEdge && (
+            <section className="bg-[#151A1E] border border-[#2E6B72] rounded-lg p-4 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[#86D1DA] m-0">Edge Explanation Panel</h2>
+                <StatusBadge value={selectedEdge.validation_status} />
+              </div>
+              <dl className="grid grid-cols-2 gap-1.5 m-0 text-[11px]">
+                <dt className="text-[#8A969E]">Relationship</dt>
+                <dd className="m-0 font-mono text-[#EDE7DC] text-right">{selectedEdge.relationship_type}</dd>
+                <dt className="text-[#8A969E]">Source</dt>
+                <dd className="m-0 font-mono text-[#EDE7DC] text-right truncate">{selectedEdge.source}</dd>
+                <dt className="text-[#8A969E]">Target</dt>
+                <dd className="m-0 font-mono text-[#EDE7DC] text-right truncate">{selectedEdge.target}</dd>
+                <dt className="text-[#8A969E]">Confidence</dt>
+                <dd className="m-0 font-mono text-[#E8913C] text-right">{Math.round(selectedEdge.confidence * 100)}%</dd>
+                <dt className="text-[#8A969E]">Provenance</dt>
+                <dd className="m-0 font-mono text-[#EDE7DC] text-right">{selectedEdge.provenance}</dd>
+                {selectedEdge.first_seen_at && (
+                  <>
+                    <dt className="text-[#8A969E]">First / Last Seen</dt>
+                    <dd className="m-0 font-mono text-[#8A969E] text-right">
+                      {new Date(selectedEdge.first_seen_at).toLocaleDateString()}
+                    </dd>
+                  </>
+                )}
+              </dl>
+              {selectedEdge.rationale && (
+                <p className="text-[#EDE7DC] m-0 pt-1.5 border-t border-[#2A3339]">
+                  {selectedEdge.rationale}
+                </p>
+              )}
+              {(selectedEdge.source_evidence_id || selectedEdge.source_activity_id) && (
+                <p className="font-mono text-[10px] text-[#86D1DA] m-0">
+                  Refs: {selectedEdge.source_evidence_id ? `EVD:${selectedEdge.source_evidence_id.slice(0, 8)}` : ''}{' '}
+                  {selectedEdge.source_activity_id ? `ACT:${selectedEdge.source_activity_id.slice(0, 8)}` : ''}
+                </p>
+              )}
+            </section>
+          )}
 
           <section className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-4 space-y-2.5 text-xs">
             <h2 className="text-sm font-semibold text-[#EDE7DC] m-0 flex items-center gap-1.5">

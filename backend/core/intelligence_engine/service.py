@@ -395,6 +395,108 @@ def compute_investigation_intelligence(
     if open_hypotheses:
         recommendations.append(f"Investigate {open_hypotheses} open hypothesis/hypotheses on the Investigation Board.")
 
+    # Service-specific deterministic investigation task leads (linked to triggering assets/activities, requiring human approval)
+    existing_task_titles = {
+        r["title"].strip().lower()
+        for r in conn.execute(
+            "SELECT title FROM notes_tasks WHERE engagement_id = ? AND is_deleted = 0 AND item_type = 'task'",
+            (engagement_id,),
+        ).fetchall()
+    }
+    suggested_tasks: list[dict[str, Any]] = []
+    seen_suggestion_titles: set[str] = set()
+    _SERVICE_PLAYBOOKS: dict[str, tuple[str, str]] = {
+        "ssh": (
+            "Enumerate SSH auth methods & host key posture",
+            "Check supported authentication methods (pubkey vs password), banner/version, and weak KEX/cipher support as an assessment lead.",
+        ),
+        "http": (
+            "Review HTTP security headers, endpoints & auth surface",
+            "Inspect response headers, directory/route structure, authentication boundaries, and cookie flags.",
+        ),
+        "https": (
+            "Verify HTTPS TLS posture, certificates & web surface",
+            "Inspect TLS certificate/ciphers, HSTS/CSP headers, and exposed application endpoints.",
+        ),
+        "mysql": (
+            "Assess MySQL network exposure & authentication controls",
+            "Check whether remote access is restricted, verify TLS requirements, and validate non-default credentials within authorized scope.",
+        ),
+        "postgresql": (
+            "Assess PostgreSQL exposure & pg_hba authentication posture",
+            "Confirm network exposure, SSL enforcement, and authentication configuration within authorized scope.",
+        ),
+        "smb": (
+            "Verify SMB signing, dialect & share permissions",
+            "Check SMB message signing requirement, dialect versions, and accessible shares.",
+        ),
+        "microsoft-ds": (
+            "Verify SMB signing, dialect & share permissions",
+            "Check SMB message signing requirement, dialect versions, and accessible shares.",
+        ),
+        "rdp": (
+            "Assess RDP Network Level Authentication (NLA) & encryption",
+            "Verify NLA enforcement, TLS security layer, and authorized user exposure.",
+        ),
+        "ms-wbt-server": (
+            "Assess RDP Network Level Authentication (NLA) & encryption",
+            "Verify NLA enforcement, TLS security layer, and authorized user exposure.",
+        ),
+        "dns": (
+            "Check DNS zone transfer, recursion & record hygiene",
+            "Inspect whether AXFR/recursion is exposed on authorized DNS services and record observed hostnames.",
+        ),
+    }
+
+    for a in unassessed_services[:12]:
+        canon = a["canonical_value"]
+        meta = a.get("metadata") or {}
+        svc_raw = str(meta.get("service") or meta.get("scheme") or "").lower()
+        port_raw = str(meta.get("port") or "")
+        if not svc_raw:
+            if port_raw == "22":
+                svc_raw = "ssh"
+            elif port_raw in ("80", "8080"):
+                svc_raw = "http"
+            elif port_raw in ("443", "8443"):
+                svc_raw = "https"
+            elif port_raw == "3306":
+                svc_raw = "mysql"
+            elif port_raw == "5432":
+                svc_raw = "postgresql"
+            elif port_raw == "445":
+                svc_raw = "smb"
+            elif port_raw == "3389":
+                svc_raw = "rdp"
+            elif port_raw == "53":
+                svc_raw = "dns"
+        lead_tpl = _SERVICE_PLAYBOOKS.get(svc_raw)
+        if not lead_tpl:
+            lead_title = f"Assess service {canon}"
+            lead_rationale = f"Discovered service '{canon}' has no recorded assessment activity or finding yet."
+        else:
+            lead_title = f"{lead_tpl[0]} on {canon}"
+            lead_rationale = lead_tpl[1]
+
+        tkey = lead_title.strip().lower()
+        if tkey in existing_task_titles or tkey in seen_suggestion_titles:
+            continue
+        seen_suggestion_titles.add(tkey)
+        src_act_row = conn.execute(
+            "SELECT source_activity_id FROM assets WHERE id = ?",
+            (a["id"],),
+        ).fetchone()
+        suggested_tasks.append(
+            {
+                "title": lead_title,
+                "rationale": f"{lead_rationale} (Investigation lead only — not a vulnerability claim.)",
+                "service": svc_raw or "service",
+                "target": canon,
+                "source_asset_id": a["id"],
+                "source_activity_id": src_act_row["source_activity_id"] if src_act_row else None,
+            }
+        )
+
     return {
         "engagement_progress_score": coverage_score,
         "coverage_score": coverage_score,
@@ -415,6 +517,7 @@ def compute_investigation_intelligence(
         "root_cause_clusters": root_cause_clusters,
         "prioritized_findings": prioritized,
         "recommendations": recommendations,
+        "suggested_tasks": suggested_tasks,
     }
 
 

@@ -212,10 +212,81 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </section>
       ) : (
         <>
-          {/* Last Known State Recap */}
-          <section className="pm-card bg-[#151A1E] border border-[#2E6B72]/50 rounded-lg p-4">
-            <h2 className="text-sm font-semibold text-[#86D1DA] m-0">Last Known State — {overview.engagement.name}</h2>
-            <p className="text-sm text-[#EDE7DC] mt-1.5 mb-0">{overview.last_known_summary}</p>
+          {/* Last Known State & Handover Snapshot */}
+          <section className="pm-card bg-[#151A1E] border border-[#2E6B72]/50 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[#86D1DA] m-0">
+                Resume Investigation — {overview.engagement.name}
+              </h2>
+              <StatusBadge value={overview.engagement.status} />
+            </div>
+            <p className="text-sm text-[#EDE7DC] m-0">{overview.last_known_summary}</p>
+            {overview.handover_snapshot && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-[#2A3339] text-xs">
+                <div className="p-2.5 rounded bg-[#0A0C0E] border border-[#2A3339] space-y-1">
+                  <p className="font-semibold text-[#8A969E] m-0">Last Activity & Import</p>
+                  <p className="text-[#EDE7DC] m-0 truncate">
+                    {overview.handover_snapshot.last_activity
+                      ? `${overview.handover_snapshot.last_activity.title} (${overview.handover_snapshot.last_activity.source_tool || 'manual'})`
+                      : 'No activities recorded yet'}
+                  </p>
+                  {overview.handover_snapshot.recent_import && (
+                    <p className="text-[#86D1DA] font-mono text-[11px] m-0 truncate">
+                      Import: {overview.handover_snapshot.recent_import.filename} ({overview.handover_snapshot.recent_import.source_tool})
+                    </p>
+                  )}
+                  {overview.handover_snapshot.changes_since_last_import && (
+                    <p className="text-[#F2B576] text-[11px] m-0">
+                      Diff: +{overview.handover_snapshot.changes_since_last_import.newly_discovered_count} new ·{' '}
+                      {overview.handover_snapshot.changes_since_last_import.changed_services_count} changed
+                    </p>
+                  )}
+                </div>
+                <div className="p-2.5 rounded bg-[#0A0C0E] border border-[#2A3339] space-y-1">
+                  <p className="font-semibold text-[#8A969E] m-0">
+                    Hypotheses ({overview.handover_snapshot.open_hypotheses_count}) & Discoveries
+                  </p>
+                  {overview.handover_snapshot.open_hypotheses.slice(0, 2).map((h) => (
+                    <p key={h.id} className="text-[#EDE7DC] m-0 truncate">
+                      • {h.title} ({h.status})
+                    </p>
+                  ))}
+                  {overview.handover_snapshot.important_discoveries.open_findings.slice(0, 2).map((f) => (
+                    <p key={f.id} className="text-[#E8913C] m-0 truncate">
+                      [{f.severity.toUpperCase()}] {f.title}
+                    </p>
+                  ))}
+                  {overview.handover_snapshot.open_hypotheses_count === 0 &&
+                    overview.handover_snapshot.important_discoveries.open_findings.length === 0 && (
+                      <p className="text-[#8A969E] m-0">No open hypotheses or findings yet.</p>
+                    )}
+                </div>
+                <div className="p-2.5 rounded bg-[#0A0C0E] border border-[#2A3339] space-y-1">
+                  <p className="font-semibold text-[#8A969E] m-0">Handover Next Steps</p>
+                  {overview.handover_snapshot.next_actions.slice(0, 3).map((act, idx) => (
+                    <p key={idx} className="text-[#EDE7DC] m-0">
+                      → {act}
+                    </p>
+                  ))}
+                  <div className="pt-1 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('board')}
+                      className="text-[11px] text-[#86D1DA] hover:underline"
+                    >
+                      Investigation Board →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('graph')}
+                      className="text-[11px] text-[#E8913C] hover:underline"
+                    >
+                      Knowledge Graph →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

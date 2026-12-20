@@ -139,6 +139,21 @@ class AiProviderRoute(str, Enum):
     CLOUD_OPENAI_COMPAT = "cloud_openai_compat"
 
 
+class AiCopilotMode(str, Enum):
+    ENGAGEMENT_ANALYST = "engagement_analyst"
+    GRAPH_ANALYST = "graph_analyst"
+    EVIDENCE_ANALYST = "evidence_analyst"
+    FINDING_ASSISTANT = "finding_assistant"
+    RETEST_ANALYST = "retest_analyst"
+
+
+class AiUncertaintyLevel(str, Enum):
+    CONFIRMED = "confirmed"
+    STRONGLY_SUPPORTED = "strongly_supported"
+    POSSIBLE_HYPOTHESIS = "possible_hypothesis"
+    INSUFFICIENT_INFORMATION = "insufficient_information"
+
+
 class EngagementCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -454,6 +469,7 @@ class AiAskRequest(BaseModel):
     engagement_id: str
     conversation_id: str | None = None
     question: str = Field(min_length=1, max_length=4000)
+    mode: AiCopilotMode = AiCopilotMode.ENGAGEMENT_ANALYST
     allow_cloud: bool = False
 
 
@@ -468,6 +484,8 @@ class AiSourceCitation(BaseModel):
 class AiStructuredResponse(BaseModel):
     conversation_id: str
     message_id: str
+    mode: AiCopilotMode = AiCopilotMode.ENGAGEMENT_ANALYST
+    uncertainty: AiUncertaintyLevel = AiUncertaintyLevel.INSUFFICIENT_INFORMATION
     provider_route: AiProviderRoute
     model_name: str
     sensitivity: SensitivityCategory

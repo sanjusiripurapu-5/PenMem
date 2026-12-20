@@ -47,6 +47,10 @@ export const FindingsAndEvidencePage: React.FC<FindingsAndEvidencePageProps> = (
 
   // Finding Templates & Retest state
   const [templates, setTemplates] = useState<Array<{ id: string; title: string; severity: string; description: string; impact: string; remediation: string }>>([]);
+  const [evCorrelations, setEvCorrelations] = useState<{
+    exact_duplicates: Array<{ sha256: string; count: number; items: Array<{ id: string; filename: string; created_at: string }> }>;
+    modified_versions: Array<{ filename: string; distinct_hashes: number; items: Array<{ id: string; sha256: string; created_at: string }> }>;
+  } | null>(null);
   const [retestTarget, setRetestTarget] = useState<Finding | null>(null);
   const [retestResult, setRetestResult] = useState('fixed');
   const [retestNotes, setRetestNotes] = useState('');
@@ -64,7 +68,12 @@ export const FindingsAndEvidencePage: React.FC<FindingsAndEvidencePageProps> = (
     const tmpls = await api.listFindingTemplates();
     setTemplates(tmpls);
     if (engagementId) {
-      setCredentials(await api.listCredentials(engagementId));
+      const [creds, corr] = await Promise.all([
+        api.listCredentials(engagementId),
+        api.getEvidenceCorrelations(engagementId),
+      ]);
+      setCredentials(creds);
+      setEvCorrelations(corr);
     }
   }, [engagementId]);
 
@@ -220,6 +229,25 @@ export const FindingsAndEvidencePage: React.FC<FindingsAndEvidencePageProps> = (
             <span>{verifyMsg}</span>
           </div>
         )}
+
+        {evCorrelations &&
+          (evCorrelations.exact_duplicates.length > 0 || evCorrelations.modified_versions.length > 0) && (
+            <div className="p-3 rounded border border-[#E8913C]/60 bg-[#E8913C]/10 text-xs space-y-1">
+              <p className="font-semibold text-[#E8913C] m-0">
+                Evidence Correlation Notice (All Originals Preserved)
+              </p>
+              {evCorrelations.exact_duplicates.map((d) => (
+                <p key={d.sha256} className="text-[#EDE7DC] m-0">
+                  • Exact SHA-256 duplicate ({d.count}x): {d.items.map((i) => i.filename).join(', ')} ({d.sha256.slice(0, 12)}…)
+                </p>
+              ))}
+              {evCorrelations.modified_versions.map((mv) => (
+                <p key={mv.filename} className="text-[#F2B576] m-0">
+                  • Modified version detected for &quot;{mv.filename}&quot; ({mv.distinct_hashes} distinct hashes — verify provenance).
+                </p>
+              ))}
+            </div>
+          )}
 
         <form onSubmit={handleUploadEvidence} className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
           <div>

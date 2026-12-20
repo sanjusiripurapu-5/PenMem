@@ -159,11 +159,27 @@ export const ReplayAndDiffPage: React.FC<ReplayAndDiffPageProps> = ({ engagement
             {changedServices.length > 0 && (
               <ul className="space-y-1 list-none p-0 m-0">
                 {changedServices.map((cs, i) => (
-                  <li key={i} className="p-2 rounded bg-[#0A0C0E] border border-[#2A3339] font-mono text-[11px]">
-                    <span className="text-[#86D1DA]">{cs.canonical_value}</span>:{' '}
-                    {Object.entries(cs.changes)
-                      .map(([k, v]) => `${k} (${String(v.before || 'none')} -> ${String(v.after || 'none')})`)
-                      .join(', ')}
+                  <li key={i} className="p-2 rounded bg-[#0A0C0E] border border-[#2A3339] font-mono text-[11px] flex items-center justify-between gap-2">
+                    <span>
+                      <span className="text-[#86D1DA]">{cs.canonical_value}</span>:{' '}
+                      {Object.entries(cs.changes)
+                        .map(([k, v]) => `${k} (${String(v.before || 'none')} -> ${String(v.after || 'none')})`)
+                        .join(', ')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api.createNote(engagementId, {
+                          item_type: 'task',
+                          title: `Investigate changed asset ${cs.canonical_value}`,
+                          body: `Observed changes in scan diff: ${JSON.stringify(cs.changes)}`,
+                          status: 'open',
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-[#2E6B72] text-[#EDE7DC] font-sans shrink-0"
+                    >
+                      Create Task
+                    </button>
                   </li>
                 ))}
               </ul>

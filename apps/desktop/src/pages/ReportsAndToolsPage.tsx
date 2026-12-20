@@ -8,6 +8,8 @@ interface ReportsAndToolsPageProps {
 
 export const ReportsAndToolsPage: React.FC<ReportsAndToolsPageProps> = ({ engagementId }) => {
   const [includeUnconfirmed, setIncludeUnconfirmed] = useState(false);
+  const [reportType, setReportType] = useState<'technical' | 'executive'>('technical');
+  const [reviewStatus, setReviewStatus] = useState<'draft' | 'reviewer_approved' | 'final'>('draft');
 
   // Offline Micro-Utilities
   const [utilOp, setUtilOp] = useState('jwt_decode');
@@ -77,21 +79,48 @@ export const ReportsAndToolsPage: React.FC<ReportsAndToolsPageProps> = ({ engage
           <p className="text-xs text-[#8A969E] m-0">Select an engagement to export its Markdown or HTML report.</p>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeUnconfirmed}
-                onChange={(e) => setIncludeUnconfirmed(e.target.checked)}
-              />
-              <span>Include unverified / needs-validation findings (confirmed only by default)</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-[#8A969E]">Report Type:</span>
+                <select
+                  aria-label="Report type"
+                  value={reportType}
+                  onChange={(e) => setReportType(e.target.value as 'technical' | 'executive')}
+                  className="bg-[#0A0C0E] border border-[#2A3339] rounded px-2 py-1 text-[#EDE7DC]"
+                >
+                  <option value="technical">Technical Report</option>
+                  <option value="executive">Executive Summary</option>
+                </select>
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-[#8A969E]">Status:</span>
+                <select
+                  aria-label="Publication status"
+                  value={reviewStatus}
+                  onChange={(e) => setReviewStatus(e.target.value as 'draft' | 'reviewer_approved' | 'final')}
+                  className="bg-[#0A0C0E] border border-[#2A3339] rounded px-2 py-1 text-[#EDE7DC]"
+                >
+                  <option value="draft">Draft</option>
+                  <option value="reviewer_approved">Reviewer Approved</option>
+                  <option value="final">Final</option>
+                </select>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeUnconfirmed}
+                  onChange={(e) => setIncludeUnconfirmed(e.target.checked)}
+                />
+                <span>Include unverified / needs-validation findings (confirmed only by default)</span>
+              </label>
+            </div>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() =>
                   void downloadAuthenticated(
-                    `/engagements/${engagementId}/reports/export?format=markdown&include_unconfirmed=${includeUnconfirmed}`,
-                    'assessment-report.md',
+                    `/engagements/${engagementId}/reports/export?format=markdown&report_type=${reportType}&review_status=${reviewStatus}&include_unconfirmed=${includeUnconfirmed}`,
+                    `assessment-${reportType}-report.md`,
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold bg-[#E8913C] text-[#0A0C0E]"
@@ -103,8 +132,8 @@ export const ReportsAndToolsPage: React.FC<ReportsAndToolsPageProps> = ({ engage
                 type="button"
                 onClick={() =>
                   void downloadAuthenticated(
-                    `/engagements/${engagementId}/reports/export?format=html&include_unconfirmed=${includeUnconfirmed}`,
-                    'assessment-report.html',
+                    `/engagements/${engagementId}/reports/export?format=html&report_type=${reportType}&review_status=${reviewStatus}&include_unconfirmed=${includeUnconfirmed}`,
+                    `assessment-${reportType}-report.html`,
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold bg-[#2E6B72] text-[#EDE7DC]"

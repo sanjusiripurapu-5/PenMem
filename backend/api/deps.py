@@ -85,6 +85,7 @@ class AppContainer:
         base: dict[str, Any] = {
             "ollama_url": self.settings.ollama_url,
             "ollama_model": self.settings.ollama_model,
+            "ollama_num_ctx": 4096,
             "cloud_ai_enabled": False,
             "cloud_endpoint_url": "",
             "cloud_model": "gpt-4o-mini",
@@ -116,6 +117,7 @@ class AppContainer:
         allowed = {
             "ollama_url",
             "ollama_model",
+            "ollama_num_ctx",
             "cloud_ai_enabled",
             "cloud_endpoint_url",
             "cloud_model",

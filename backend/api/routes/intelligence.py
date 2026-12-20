@@ -82,7 +82,7 @@ async def ai_preview_endpoint(
         eng = eng_svc.get_engagement(conn, payload.engagement_id)
         if not eng:
             raise HTTPException(status_code=404, detail="Engagement not found.")
-        ctx = retrieve_engagement_context(conn, payload.engagement_id, payload.question)
+        ctx = retrieve_engagement_context(conn, payload.engagement_id, payload.question, mode=payload.mode.value)
         bounded_context_text = redact_text(ctx.render_bounded_prompt_context(max_chars=8000)).text
         has_sensitive = any(r.entity_type in ("finding", "evidence", "asset") for r in ctx.records)
         sensitivity = classify_sensitivity(

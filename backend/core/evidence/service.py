@@ -6,6 +6,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from backend.security.audit.service import record_audit_event
 from backend.security.encryption.vault import EncryptedVault
@@ -323,3 +324,49 @@ def create_manual_redacted_derivative(
         metadata={"policy": policy},
     )
     return get_evidence(conn, engagement_id, evidence_id)
+
+
+def analyze_evidence_correlations(conn: sqlite3.Connection, engagement_id: str) -> dict[str, Any]:
+    """
+    Correlate stored evidence artifacts to detect exact SHA-256 duplicates and
+    same-filename modified versions while preserving all originals and provenance.
+    """
+    rows = conn.execute(
+        """
+        SELECT id, filename, sha256, size_bytes, evidence_type, finding_id, activity_id, created_at
+        FROM evidence
+        WHERE engagement_id = ? AND is_deleted = 0
+        ORDER BY created_at ASC
+        """,
+        (engagement_id,),
+    ).fetchall()
+
+    by_hash: dict[str, list[dict[str, Any]]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        item = dict(r)
+        by_hash.setdefault(r["sha256"], []).append(item)
+        by_name.setdefault(r["filename"].lower(), []).append(item)
+
+    exact_duplicates = [
+        {"sha256": sha, "count": len(items), "items": items}
+        for sha, items in by_hash.items()
+        if len(items) > 1
+    ]
+    modified_versions = []
+    for items in by_name.values():
+        distinct_hashes = {i["sha256"] for i in items}
+        if len(items) > 1 and len(distinct_hashes) > 1:
+            modified_versions.append(
+                {
+                    "filename": items[0]["filename"],
+                    "distinct_hashes": len(distinct_hashes),
+                    "items": items,
+                }
+            )
+
+    return {
+        "total_evidence": len(rows),
+        "exact_duplicates": exact_duplicates,
+        "modified_versions": modified_versions,
+    }

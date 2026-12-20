@@ -110,6 +110,7 @@ def build_engagement_graph(
     engagement_id: str,
     *,
     as_of: str | None = None,
+    view: str = "all",
     node_types: set[str] | None = None,
     validation_states: set[str] | None = None,
     search: str | None = None,
@@ -119,9 +120,14 @@ def build_engagement_graph(
 ) -> dict[str, Any]:
     """
     Build a derived, provenance-aware Knowledge Graph projection from canonical SQLite tables
-    plus explicit/suggested `graph_edges`. When `as_of` is supplied, reconstructs asset metadata
-    from immutable `asset_observations` up to `as_of`. Redacts all labels and metadata.
+    plus explicit/suggested `graph_edges`. Supports separated views (`all`, `infrastructure`,
+    `evidence`, `attack_path`). When `as_of` is supplied, reconstructs asset metadata from
+    immutable `asset_observations` up to `as_of`. Redacts all labels and metadata.
     """
+    view_norm = (view or "all").strip().lower()
+    if view_norm not in ("all", "infrastructure", "evidence", "attack_path"):
+        view_norm = "all"
+
     nodes: dict[str, dict[str, Any]] = {}
     edges: dict[str, dict[str, Any]] = {}
 
@@ -169,6 +175,7 @@ def build_engagement_graph(
         source_evidence_id: str | None = None,
         rationale: str | None = None,
         first_seen_at: str = "",
+        last_seen_at: str = "",
     ) -> None:
         s_key = _node_key(src_type, src_id)
         t_key = _node_key(dst_type, dst_id)
@@ -189,6 +196,7 @@ def build_engagement_graph(
             "source_evidence_id": source_evidence_id,
             "rationale": redact_text(rationale).text if rationale else None,
             "first_seen_at": first_seen_at,
+            "last_seen_at": last_seen_at or first_seen_at,
         }
 
     # 1. Canonical Engagement root
@@ -536,6 +544,7 @@ def build_engagement_graph(
             source_evidence_id=r["source_evidence_id"],
             rationale=r["rationale"],
             first_seen_at=r["first_seen_at"],
+            last_seen_at=r["last_seen_at"] or r["first_seen_at"],
         )
 
     # 9. Pending correlation suggestions rendered as dotted 'proposed' edges
@@ -566,13 +575,49 @@ def build_engagement_graph(
             first_seen_at=r["created_at"],
         )
 
-    # Apply progressive expansion / filters
+    # Logically separate graph views (Report Section 02)
+    _VIEW_NODE_TYPES: dict[str, set[str] | None] = {
+        "all": None,
+        "infrastructure": {"domain", "host", "service", "endpoint", "technology"},
+        "evidence": {"evidence", "activity", "hypothesis", "finding"},
+        "attack_path": {"domain", "host", "service", "endpoint", "technology", "identity_ref", "hypothesis", "finding"},
+    }
+    _VIEW_REL_TYPES: dict[str, set[str] | None] = {
+        "all": None,
+        "infrastructure": {"HAS_SUBDOMAIN", "RESOLVES_TO", "HOSTS_SERVICE", "EXPOSES_ENDPOINT", "USES_TECHNOLOGY", "RELATED_TO"},
+        "evidence": {"DISCOVERED_BY", "AFFECTS", "SUPPORTED_BY", "CONFIRMED_BY", "CONTRADICTED_BY", "RETESTED_BY", "POTENTIALLY_LEADS_TO", "RELATED_TO"},
+        "attack_path": _FORWARD_ATTACK_RELATIONS | _REVERSE_TO_FINDING_RELATIONS,
+    }
+    _VIEW_GUARDRAILS: dict[str, str] = {
+        "all": "Combined engagement projection. Keep infrastructure reachability, evidence provenance, and hypothetical attack paths conceptually distinct.",
+        "infrastructure": "Infrastructure View: observed domains, hosts, ports, services, and technologies only. Preserves source and timestamps.",
+        "evidence": "Evidence View: evidence, activities, hypotheses, and findings only. Evidence links show provenance and do NOT imply network reachability.",
+        "attack_path": "Attack Path View: directed relationship traversal only (excludes raw evidence/activity links). Graph connectivity is not proof of exploitability.",
+    }
+
+    # Apply separated view & progressive expansion / filters
+    view_allowed_nodes = _VIEW_NODE_TYPES[view_norm]
+    view_allowed_rels = _VIEW_REL_TYPES[view_norm]
+
     all_edges = list(edges.values())
+    if view_allowed_rels is not None:
+        all_edges = [e for e in all_edges if e["relationship_type"] in view_allowed_rels]
+    if view_allowed_nodes is not None:
+        all_edges = [
+            e
+            for e in all_edges
+            if nodes[e["source"]]["entity_type"] in view_allowed_nodes
+            and nodes[e["target"]]["entity_type"] in view_allowed_nodes
+        ]
     if validation_states:
         all_edges = [e for e in all_edges if e["validation_status"] in validation_states]
 
-    selected_keys: set[str] = set(nodes.keys())
-    if center_key and center_key in nodes:
+    selected_keys: set[str] = {
+        k
+        for k, n in nodes.items()
+        if view_allowed_nodes is None or n["entity_type"] in view_allowed_nodes
+    }
+    if center_key and center_key in selected_keys:
         visited = {center_key}
         frontier = deque([(center_key, 0)])
         while frontier:
@@ -585,7 +630,7 @@ def build_engagement_graph(
                     nxt = e["target"]
                 elif e["target"] == cur:
                     nxt = e["source"]
-                if nxt and nxt not in visited:
+                if nxt and nxt in selected_keys and nxt not in visited:
                     visited.add(nxt)
                     frontier.append((nxt, d + 1))
         selected_keys = visited
@@ -615,7 +660,9 @@ def build_engagement_graph(
 
     return {
         "engagement_id": engagement_id,
-        "total_nodes": len(nodes),
+        "view_mode": view_norm,
+        "view_guardrail": _VIEW_GUARDRAILS[view_norm],
+        "total_nodes": len(selected_keys) if view_norm != "all" else len(nodes),
         "total_edges": len(all_edges),
         "truncated": truncated,
         "nodes": capped_nodes,
@@ -716,6 +763,54 @@ def find_attack_paths(
     return paths
 
 
+def _validate_entity_ownership(
+    conn: sqlite3.Connection,
+    engagement_id: str,
+    entity_type: str,
+    entity_id: str,
+) -> None:
+    """Verify graph edge endpoints exist and belong to the target engagement (prevent cross-engagement links)."""
+    norm_type = entity_type.strip().lower()
+    if norm_type == "engagement":
+        if entity_id != engagement_id:
+            raise ValueError(f"Cross-engagement graph link denied: engagement '{entity_id}' != '{engagement_id}'.")
+        row = conn.execute(
+            "SELECT id FROM engagements WHERE id = ? AND is_deleted = 0",
+            (entity_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError(f"Engagement endpoint '{entity_id}' not found.")
+        return
+
+    table_by_type = {
+        "asset": "assets",
+        "domain": "assets",
+        "host": "assets",
+        "service": "assets",
+        "endpoint": "assets",
+        "technology": "assets",
+        "activity": "activities",
+        "finding": "findings",
+        "evidence": "evidence",
+        "hypothesis": "hypotheses",
+        "identity_ref": "credentials",
+    }
+    table = table_by_type.get(norm_type)
+    if not table:
+        raise ValueError(f"Unsupported graph endpoint entity_type '{entity_type}'.")
+
+    row = conn.execute(
+        f"SELECT engagement_id FROM {table} WHERE id = ? AND is_deleted = 0",
+        (entity_id,),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Graph endpoint {entity_type}:{entity_id} not found.")
+    if row["engagement_id"] != engagement_id:
+        raise ValueError(
+            f"Cross-engagement graph link denied: {entity_type}:{entity_id} belongs to another engagement."
+        )
+
+
 def add_manual_edge(
     conn: sqlite3.Connection,
     engagement_id: str,
@@ -730,6 +825,8 @@ def add_manual_edge(
     rationale: str | None = None,
     actor: str = "user",
 ) -> dict[str, Any]:
+    _validate_entity_ownership(conn, engagement_id, source_type, source_id)
+    _validate_entity_ownership(conn, engagement_id, target_type, target_id)
     edge_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     safe_rationale = redact_text(rationale).text if rationale else None

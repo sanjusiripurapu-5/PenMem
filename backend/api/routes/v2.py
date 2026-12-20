@@ -12,6 +12,7 @@ from backend.api.deps import AppContainer, get_container, verify_local_api_acces
 from backend.core.checklists import service as chk_svc
 from backend.core.credentials import service as cred_svc
 from backend.core.engagements import service as eng_svc
+from backend.core.evidence import service as ev_svc
 from backend.core.graph import service as graph_svc
 from backend.core.intelligence_engine import service as intel_svc
 from backend.core.reports import service as rep_svc
@@ -41,6 +42,7 @@ def get_graph_endpoint(
     engagement_id: str,
     center_key: str | None = None,
     depth: int = Query(default=2, ge=1, le=5),
+    view: str = Query(default="all", pattern="^(all|infrastructure|evidence|attack_path)$"),
     node_types: str | None = None,
     validation_states: str | None = None,
     search: str | None = None,
@@ -56,6 +58,7 @@ def get_graph_endpoint(
             conn,
             engagement_id,
             as_of=as_of,
+            view=view,
             node_types=nt_set,
             validation_states=vs_set,
             search=search,
@@ -103,7 +106,10 @@ def add_graph_edge_endpoint(
 ) -> dict[str, Any]:
     with container.db.transaction() as conn:
         _require_eng(conn, engagement_id)
-        return graph_svc.add_manual_edge(conn, engagement_id, **payload.model_dump())
+        try:
+            return graph_svc.add_manual_edge(conn, engagement_id, **payload.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/engagements/{engagement_id}/events/poll")
@@ -496,10 +502,23 @@ def update_checklist_endpoint(
 # --- Reports, CVSS, Templates, Micro-Utilities, Bookmarks & KB ---
 
 
+@router.get("/engagements/{engagement_id}/evidence/correlations")
+def evidence_correlations_endpoint(
+    engagement_id: str,
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    with container.db.session() as conn:
+        _require_eng(conn, engagement_id)
+        return ev_svc.analyze_evidence_correlations(conn, engagement_id)
+
+
 @router.get("/engagements/{engagement_id}/reports/export")
 def export_report_endpoint(
     engagement_id: str,
     format: str = Query(default="markdown", pattern="^(markdown|html)$"),
+    report_type: str = Query(default="technical", pattern="^(executive|technical)$"),
+    review_status: str = Query(default="draft", pattern="^(draft|reviewer_approved|final)$"),
+    reviewer_name: str | None = None,
     include_unconfirmed: bool = False,
     container: AppContainer = Depends(get_container),
 ) -> Response:
@@ -509,6 +528,9 @@ def export_report_endpoint(
             conn,
             engagement_id,
             report_format=format,
+            report_type=report_type,
+            review_status=review_status,
+            reviewer_name=reviewer_name,
             include_unconfirmed=include_unconfirmed,
         )
         return Response(

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Bot, Eye, Send, Shield } from 'lucide-react';
-import type { AiStructuredResponse, Engagement } from '../types/api';
+import type { AiCopilotMode, AiStructuredResponse, Engagement } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { api } from '../services/api';
 
@@ -8,8 +8,17 @@ interface AiAssistantPageProps {
   engagement: Engagement | null;
 }
 
+const AI_MODES: Array<{ id: AiCopilotMode; label: string; hint: string }> = [
+  { id: 'engagement_analyst', label: 'Engagement Analyst', hint: 'Summarize assessment state, gaps, and discoveries.' },
+  { id: 'graph_analyst', label: 'Graph Analyst', hint: 'Explain relationships, attack paths, and supporting evidence.' },
+  { id: 'evidence_analyst', label: 'Evidence Analyst', hint: 'Correlate evidence, detect contradictions, and find missing context.' },
+  { id: 'finding_assistant', label: 'Finding Assistant', hint: 'Draft description/impact/remediation strictly from recorded evidence.' },
+  { id: 'retest_analyst', label: 'Retest Analyst', hint: 'Compare prior findings against new observations and retests.' },
+];
+
 export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) => {
   const [question, setQuestion] = useState('');
+  const [mode, setMode] = useState<AiCopilotMode>('engagement_analyst');
   const [allowCloud, setAllowCloud] = useState(false);
   const [previewedForQuestion, setPreviewedForQuestion] = useState('');
   const [loading, setLoading] = useState(false);
@@ -40,6 +49,7 @@ export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) 
       const res = await api.previewAi({
         engagement_id: engagement.id,
         question: question.trim(),
+        mode,
         allow_cloud: allowCloud,
       });
       setPreview(res);
@@ -62,6 +72,7 @@ export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) 
       const res = await api.askAi({
         engagement_id: engagement.id,
         question: question.trim(),
+        mode,
         allow_cloud: allowCloud,
       });
       setResponses((prev) => [res, ...prev]);
@@ -95,6 +106,26 @@ export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) 
       )}
 
       <form onSubmit={handleAsk} className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="ai-mode-select" className="text-xs font-medium text-[#8A969E]">
+            Copilot Mode:
+          </label>
+          <select
+            id="ai-mode-select"
+            value={mode}
+            onChange={(e) => setMode(e.target.value as AiCopilotMode)}
+            className="bg-[#0A0C0E] border border-[#2A3339] rounded px-2.5 py-1 text-xs text-[#EDE7DC]"
+          >
+            {AI_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-[#8A969E]">
+            {AI_MODES.find((m) => m.id === mode)?.hint}
+          </span>
+        </div>
         <label htmlFor="ai-question-input" className="block text-xs font-medium text-[#8A969E]">
           Ask about discovered hosts, tested services, unverified findings, or next checks
         </label>
@@ -178,9 +209,12 @@ export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({ engagement }) 
             <article key={res.message_id} className="bg-[#151A1E] border border-[#2A3339] rounded-lg p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A3339] pb-2">
                 <span className="text-xs font-mono text-[#86D1DA]">
-                  Route: {res.provider_route} ({res.model_name}) · {res.cloud_used ? 'Cloud (sanitized)' : 'Local'}
+                  {res.mode ? `[${res.mode}] · ` : ''}Route: {res.provider_route} ({res.model_name}) · {res.cloud_used ? 'Cloud (sanitized)' : 'Local'}
                 </span>
-                <StatusBadge value={res.sensitivity} />
+                <div className="flex items-center gap-2">
+                  {res.uncertainty && <StatusBadge value={res.uncertainty} />}
+                  <StatusBadge value={res.sensitivity} />
+                </div>
               </div>
               <div>
                 <h2 className="text-xs uppercase tracking-wider text-[#E8913C] m-0">Answer</h2>

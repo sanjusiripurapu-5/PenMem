@@ -285,12 +285,85 @@ def get_engagement_overview(
         ).fetchall()
     ]
 
+    open_hypotheses = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id, title, status, confidence, linked_asset_id, updated_at
+            FROM hypotheses
+            WHERE engagement_id = ? AND is_deleted = 0 AND status IN ('proposed', 'investigating', 'supported')
+            ORDER BY updated_at DESC
+            LIMIT 5
+            """,
+            (engagement_id,),
+        ).fetchall()
+    ]
+    open_hypotheses_count = int(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM hypotheses WHERE engagement_id = ? AND is_deleted = 0 AND status IN ('proposed', 'investigating', 'supported')",
+            (engagement_id,),
+        ).fetchone()["c"]
+    )
+    imports_recent = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id, source_tool, filename, created_at
+            FROM imports
+            WHERE engagement_id = ?
+            ORDER BY created_at DESC
+            LIMIT 2
+            """,
+            (engagement_id,),
+        ).fetchall()
+    ]
+    changes_since_last_import: dict[str, Any] | None = None
+    if len(imports_recent) >= 2:
+        from backend.core.temporal.service import diff_imports
+
+        diff_res = diff_imports(
+            conn,
+            engagement_id,
+            baseline_import_id=imports_recent[1]["id"],
+            current_import_id=imports_recent[0]["id"],
+        )
+        if diff_res.get("comparable"):
+            changes_since_last_import = {
+                "baseline_filename": imports_recent[1]["filename"],
+                "current_filename": imports_recent[0]["filename"],
+                **diff_res["summary"],
+            }
+
+    next_actions: list[str] = []
+    if open_tasks:
+        next_actions.append(f"Complete {pending_tasks} pending task(s), starting with '{open_tasks[0]['title']}'.")
+    if findings_unverified > 0:
+        next_actions.append(f"Validate {findings_unverified} unverified finding(s) before reporting.")
+    if open_hypotheses_count > 0:
+        next_actions.append(f"Review {open_hypotheses_count} active hypothesis/hypotheses.")
+    if not next_actions and assets_count == 0:
+        next_actions.append("Import an Nmap/Burp/Windows scan or record an initial activity.")
+
     last_known_summary = (
         f"Engagement '{eng.name}' ({eng.status.value}): {scope_allow} allowed scope entries, "
         f"{scope_exclude} exclusions, {assets_count} assets, {activities_count} activities, "
         f"{findings_open} open findings ({findings_unverified} awaiting validation), "
         f"{pending_tasks} pending tasks, {evidence_count} evidence items."
     )
+
+    handover_snapshot = {
+        "last_activity": recent_activities[0] if recent_activities else None,
+        "recent_import": imports_recent[0] if imports_recent else None,
+        "changes_since_last_import": changes_since_last_import,
+        "open_hypotheses_count": open_hypotheses_count,
+        "open_hypotheses": open_hypotheses,
+        "important_discoveries": {
+            "open_findings": open_findings[:3],
+            "recent_assets": recent_assets[:3],
+        },
+        "pending_tasks": open_tasks,
+        "next_actions": next_actions,
+    }
 
     return {
         "engagement": eng.model_dump(mode="json"),
@@ -305,6 +378,7 @@ def get_engagement_overview(
             "evidence": evidence_count,
         },
         "last_known_summary": last_known_summary,
+        "handover_snapshot": handover_snapshot,
         "recent_activities": recent_activities,
         "recent_assets": recent_assets,
         "open_findings": open_findings,
